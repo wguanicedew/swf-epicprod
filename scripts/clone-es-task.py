@@ -142,7 +142,7 @@ from django.db import transaction  # noqa: E402
 
 from pcs.commands import (build_evgen_task_params, internal_evgen_sample,  # noqa: E402
                           is_particle_gun, prodtask_events_per_job)
-from pcs.models import ProdTask  # noqa: E402
+from pcs.models import Dataset, ProdTask  # noqa: E402
 from pcs.name_tokens import trial_subject_name  # noqa: E402
 from pcs.production_samples import compose  # noqa: E402
 from swf_epicprod.front import event_service_misplaced  # noqa: E402
@@ -235,7 +235,26 @@ def reserved_seeds(config):
         stem = es['row'].split(',')[0].rsplit('/', 1)[1]
         reserved.extend(seed_intervals(stem, int(es['events'])))
         samples.add(task.overrides.get('production_sample_prefix'))
+    # A clone that an Unplace stripped of its event_service still owns its
+    # sample name and seeds (and may have a registered plan): its MARKER
+    # entry records them.
+    for task in ProdTask.objects.filter(overrides__has_key=MARKER).exclude(
+            overrides__has_key='event_service'):
+        entry = task.overrides[MARKER]
+        reserved.extend(seed_intervals(entry['seed_stem'], int(entry['events'])))
+        samples.add(entry['sample'])
     return path, original_stem, reserved, samples
+
+
+def sample_dataset_name(config, sample):
+    """The dataset name compose gives ``config``'s sample ``sample``."""
+    ds = config.dataset
+    return Dataset(scope=ds.scope, detector_version=ds.detector_version,
+                   detector_config=ds.detector_config, physics_tag=ds.physics_tag,
+                   evgen_tag=ds.evgen_tag, simu_tag=ds.simu_tag, reco_tag=ds.reco_tag,
+                   background_tag=ds.background_tag,
+                   sample_name='.'.join(x for x in (ds.sample_name, sample) if x)
+                   ).build_dataset_name()
 
 
 def allocate(config, events, prefix, wanted=''):
@@ -246,7 +265,11 @@ def allocate(config, events, prefix, wanted=''):
         stem = original_stem + '.' + sample
         seeds = seed_intervals(stem, events)
         if (sample not in samples and sum(b - a + 1 for a, b in seeds) == events
-                and not overlaps(seeds, reserved)):
+                and not overlaps(seeds, reserved)
+                # compose refuses a name whose dataset exists, whatever made it
+                # (a failed run, a sample that lost its ES setup)
+                and not Dataset.objects.filter(
+                    composed_name=sample_dataset_name(config, sample)).exists()):
             return path, sample, stem
         if wanted:
             raise SystemExit(f'{wanted}: name taken or its seeds overlap existing production')
