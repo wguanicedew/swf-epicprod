@@ -50,6 +50,14 @@ not recorded), and refused unless its seed stem matches the recorded one, so
 it names the generation plan already registered. --site places it again;
 --submit-direct then submits it.
 
+--register-plan creates (or verifies) a task's generation plan in BNL Rucio,
+the ES input dataset ``group.EIC:group.EIC.esplan.<version>.<tag>.<sample>``
+with its one ``group.EIC.gunplan.….json`` file, as the feeders do before they
+submit (google_production.register_plan). It takes a clone of this script or
+a Google (``gOP…``) or Perlmutter (``pOP…``) feeder sample, read from its
+``google_production`` / ``perlmutter_production`` override; --submit-direct
+after it is for a clone only.
+
 Run in the monitor Django environment with the testbed venv and ~/.env, as
 the production-ops user (the plan upload needs the service proxy).
 --production-env and --env-file PATH load KEY=VALUE files into this process
@@ -61,6 +69,8 @@ settings production.env holds. Values are never printed, only key counts.
         [--es-from <ES task>] [--events N] [--set slots=1] \\
         [--apply [--submit | --submit-direct [--ignore-placement]]]
     clone-es-task.py <clone> --by wguan --reason TEXT --submit-direct
+    clone-es-task.py <clone or feeder sample> --by wguan --reason TEXT --register-plan \
+        [--proxy PATH | --login-proxy PATH] [--tmp-dir DIR]
     clone-es-task.py <clone> --by wguan --reason TEXT --restore [--events-per-job N] \\
         [--site QUEUE] [--submit-direct [--ignore-placement]]
     clone-es-task.py <clone> --by wguan --reason TEXT --production-env \\
@@ -72,11 +82,13 @@ PanDA does not hold, checked by the same jedi_tasks lookup that allocates
 names (so it needs the PANDA_DB_* settings, --production-env).
 """
 import argparse
+import contextlib
 import datetime
 import json
 import os
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 PRODUCTION_ENV = Path('/opt/swf-monitor/config/env/production.env')
@@ -134,12 +146,18 @@ from pcs.models import ProdTask  # noqa: E402
 from pcs.name_tokens import trial_subject_name  # noqa: E402
 from pcs.production_samples import compose  # noqa: E402
 from swf_epicprod.front import event_service_misplaced  # noqa: E402
+from swf_epicprod.google_production import MARKER as GOOGLE_MARKER  # noqa: E402
 from swf_epicprod.google_production import (overlaps, plan_names,  # noqa: E402
                                             register_plan, seed_intervals)
+from swf_epicprod.perlmutter_production import MARKER as PERLMUTTER_MARKER  # noqa: E402
 from swf_epicprod.production_es import definition  # noqa: E402
 from swf_epicprod.queues import whole_node  # noqa: E402
 
 MARKER = 'es_clone'
+# The overrides that record a gun ES sample's generation plan entry
+# (authority, sample, events, seed_stem), as register_plan reads it: this
+# script's clones and the Google and Perlmutter feeders' samples.
+PLAN_MARKERS = (MARKER, GOOGLE_MARKER, PERLMUTTER_MARKER)
 # Per-sample identity of an ES setup: recomputed for the new sample.
 ES_IDENTITY = ('events', 'input_events', 'input_dataset', 'row', 'files')
 # Overrides that name a task's identity, placement or the feeder that made it,
@@ -253,16 +271,62 @@ def doer_environment(owner):
     return env
 
 
-def prepare_direct(task, *, by, reason, ignore_placement):
+# PanDA task states after which a new attempt may be made (--rerun): the
+# attempt holds no work that could still run.
+RERUNNABLE = ('broken', 'tobroken', 'failed', 'aborted', 'toabort', 'aborting', 'exhausted')
+
+
+def clear_for_rerun(task, by):
+    """--rerun: set aside the task's PanDA attempt, as Rerun Entire Task does
+    (pcs/services.py prodtask_rerun_entire_task_request), when PanDA shows it
+    ended without work that could still run. Returns what to put back if the
+    new attempt is refused, or None when there is nothing to set aside."""
+    from monitor_app.panda.queries import _get_task_record
+    from pcs.services import ServiceError
+    if task.panda_task_id is None:
+        return None
+    live = _get_task_record(int(task.panda_task_id)) or {}
+    status = str(live.get('status') or '')
+    if status not in RERUNNABLE:
+        raise ServiceError(f'jediTaskID {task.panda_task_id} is {status or "unknown to PanDA"}; '
+                           f'--rerun makes a new attempt only after {", ".join(RERUNNABLE)}')
+    previous = (task.panda_task_id, task.status)
+    task.panda_task_id = None
+    task.status = 'draft'
+    task.save(update_fields=['panda_task_id', 'status', 'updated_at'])
+    return previous
+
+
+def prepare_direct(task, *, by, reason, ignore_placement, rerun=False):
     """PCS's side of a submission, as prodtask_submit_request does it, less
     the agent queue: the gates, the release tags bound, the attempt
-    allocated with its submitter and placement. Returns the PandaTasks row."""
+    allocated with its submitter and placement. Returns the PandaTasks row.
+    ``rerun`` first sets aside an ended attempt (clear_for_rerun), and puts
+    it back when the new one is refused."""
+    from pcs.services import ServiceError
+    previous = clear_for_rerun(task, by) if rerun else None
+    try:
+        attempt = _prepare_direct(task, by=by, reason=reason,
+                                  ignore_placement=ignore_placement)
+    except Exception:
+        if previous:
+            task.panda_task_id, task.status = previous
+            task.save(update_fields=['panda_task_id', 'status', 'updated_at'])
+        raise
+    if previous:
+        attempt.metadata = dict(attempt.metadata or {}, rerun_of=previous[0])
+        attempt.save(update_fields=['metadata', 'updated_at'])
+    return attempt
+
+
+def _prepare_direct(task, *, by, reason, ignore_placement):
     from pcs.commands import pinned_site
     from pcs.services import (ServiceError, _clear_queued, _placement_record,
                               prodtask_allocate_panda_tasks, prodtask_bind_release_tags,
                               refuse_closed_queue)
     if task.panda_task_id is not None:
-        raise ServiceError(f'Already submitted as jediTaskID {task.panda_task_id}.')
+        raise ServiceError(f'Already submitted as jediTaskID {task.panda_task_id} '
+                           '(--rerun makes a new attempt once it has ended).')
     site = pinned_site(task)
     if not site:
         raise ServiceError(f'{task.composed_name} is placed on no queue.')
@@ -359,7 +423,7 @@ def run_doer(task, attempt, *, owner, timeout, log, doer=None):
 
 
 def submit_direct(task, *, by, reason, ignore_placement=False, timeout=360, log=None,
-                  doer=None):
+                  doer=None, rerun=False):
     """Submit ``task`` to PanDA from this process (no prod-ops agent).
     Returns what happened, for the plan's ``submitted``."""
     from pcs.services import ServiceError
@@ -368,7 +432,8 @@ def submit_direct(task, *, by, reason, ignore_placement=False, timeout=360, log=
     if problem:
         return {'outcome': 'refused', 'reason': problem}
     try:
-        attempt = prepare_direct(task, by=by, reason=reason, ignore_placement=ignore_placement)
+        attempt = prepare_direct(task, by=by, reason=reason, ignore_placement=ignore_placement,
+                                 rerun=rerun)
     except ServiceError as e:
         reason = str(e)
         if e.__cause__ is not None:  # e.g. the PanDA name lookup's own error
@@ -407,6 +472,24 @@ def clone_of(name):
     if MARKER not in (task.overrides or {}):
         raise SystemExit(f'{task.composed_name} was not made by clone-es-task.py; '
                          'clone it with --apply')
+    return task
+
+
+def plan_marker(task):
+    """The PLAN_MARKERS override that holds ``task``'s generation plan entry,
+    or ''."""
+    overrides = task.overrides or {}
+    return next((m for m in PLAN_MARKERS if isinstance(overrides.get(m), dict)), '')
+
+
+def planned_task(name):
+    """A gun ES sample whose generation plan this script can register: one
+    of its clones or a Google or Perlmutter feeder sample; or SystemExit."""
+    task = ProdTask.objects.get(name=name)
+    if not plan_marker(task):
+        raise SystemExit(f'{task.composed_name} is neither a clone-es-task.py clone nor a '
+                         f'feeder sample ({", ".join(PLAN_MARKERS[1:])}): it records no '
+                         'generation plan')
     return task
 
 
@@ -461,7 +544,8 @@ def restore(args):
     if args.submit_direct:
         result['submitted'] = submit_direct(task, by=args.by, reason=args.reason,
                                             ignore_placement=args.ignore_placement,
-                                            timeout=args.submit_timeout, doer=doer_options(args))
+                                            timeout=args.submit_timeout, doer=doer_options(args),
+                                            rerun=args.rerun)
     print(json.dumps(result, indent=2, default=str))
     return 0 if not args.submit_direct or result['submitted'].get('exit') == 0 else 1
 
@@ -471,7 +555,7 @@ def submit_existing(args):
     task = clone_of(args.source)
     result = submit_direct(task, by=args.by, reason=args.reason,
                            ignore_placement=args.ignore_placement, timeout=args.submit_timeout,
-                           doer=doer_options(args))
+                           doer=doer_options(args), rerun=args.rerun)
     print(json.dumps({'task': task.composed_name, 'site': (task.overrides or {}).get('panda_site'),
                       'submitted': result}, indent=2, default=str))
     return 0 if result.get('exit') == 0 else 1
@@ -508,6 +592,63 @@ def pending_attempts(task, tries=(), min_age_minutes=30):
                 entry['skip'] = f'{e}{cause}: run with --production-env'
         rows.append(entry)
     return rows
+
+
+SHARED_SCRATCH = '/data/swf-tmp'
+
+
+@contextlib.contextmanager
+def scratch_under(tmp_dir):
+    """google_production.register_plan keeps the private proxy copy and the
+    plan file it uploads in SHARED_SCRATCH, which only the production-ops
+    account writes: with ``tmp_dir``, they go there instead."""
+    real = tempfile.TemporaryDirectory
+
+    def redirected(*a, **kw):
+        if kw.get('dir') == SHARED_SCRATCH:
+            kw['dir'] = tmp_dir
+        return real(*a, **kw)
+    if tmp_dir:
+        Path(tmp_dir).mkdir(parents=True, exist_ok=True)
+        tempfile.TemporaryDirectory = redirected
+    try:
+        yield
+    finally:
+        tempfile.TemporaryDirectory = real
+
+
+def register(task, args):
+    """Register the clone's generation plan in BNL Rucio (idempotent: a plan
+    already there is verified, not written again). The proxy is --proxy,
+    else --login-proxy, else the GKE settings proxy (the robot proxy).
+    Returns the plan dataset, the ES input JEDI reads."""
+    doer = doer_options(args)
+    proxy = args.proxy and os.path.abspath(os.path.expanduser(args.proxy))
+    proxy = proxy or doer.get('login_proxy')
+    if not proxy:
+        from swf_epicprod.gke_pilots import settings as gke_settings
+        proxy = gke_settings()['proxy']
+    if not os.access(proxy, os.R_OK):
+        raise SystemExit(f'plan upload proxy {proxy} is not readable: give --proxy or '
+                         '--login-proxy')
+    with scratch_under(doer.get('tmp_dir', '')):
+        register_plan(task, proxy, marker=plan_marker(task) or MARKER)
+    return task.overrides['event_service']['input_dataset']
+
+
+def register_existing(args):
+    """--register-plan: register the generation plan (the ES input dataset)
+    of an existing clone or of a Google or Perlmutter feeder sample."""
+    task = planned_task(args.source)
+    if not (task.overrides or {}).get('event_service'):
+        hint = ': --restore it first' if plan_marker(task) == MARKER else ''
+        raise SystemExit(f'{task.composed_name} carries no Event Service setup{hint}')
+    dataset = register(task, args)
+    print(json.dumps({'task': task.composed_name, 'recorded_by': plan_marker(task),
+                      'generation_plan': dataset,
+                      'registered': 'in BNL Rucio (verified if it was already there)'},
+                     indent=2))
+    return 0
 
 
 def fail_pending(args):
@@ -569,6 +710,14 @@ def main():
                              'or the production-ops account\'s')
     ap.add_argument('--submit-timeout', type=int, default=360,
                     help='seconds the direct doer may take (default 360)')
+    ap.add_argument('--register-plan', action='store_true',
+                    help="register the generation plan (the ES input dataset) of an existing "
+                         'clone or of a Google or Perlmutter feeder sample in BNL Rucio '
+                         '(idempotent); uses --proxy or --login-proxy, and --tmp-dir for its '
+                         'scratch')
+    ap.add_argument('--rerun', action='store_true',
+                    help='with --submit-direct on an existing clone: a new attempt after its '
+                         'PanDA task ended without runnable work (broken, failed, aborted)')
     ap.add_argument('--fail-pending', nargs='*', type=int, default=None, metavar='TRY',
                     help="mark the clone's attempts that show pending and never reached PanDA "
                          'as submit_failed (all of them, or these try numbers; base is 1); '
@@ -587,6 +736,17 @@ def main():
     args = ap.parse_args()
     for path, keys in LOADED_ENV:
         print(f'env: {path}: {len(keys)} keys', file=sys.stderr)
+    if args.rerun and not args.submit_direct:
+        ap.error('--rerun is for --submit-direct')
+    if args.register_plan:
+        if args.apply or args.submit or args.restore or args.fail_pending is not None:
+            ap.error('--register-plan acts on an existing clone; add --submit-direct to submit after')
+        if args.submit_direct:
+            clone_of(args.source)  # a feeder sample is submitted by its feeder
+        code = register_existing(args)
+        if not args.submit_direct:
+            return code
+        return submit_existing(args)
     if args.fail_pending is not None:
         if args.restore or args.submit or args.submit_direct:
             ap.error('--fail-pending stands alone (with --apply to write)')
@@ -663,11 +823,7 @@ def main():
             task.prod_config = prod_config
             fields.append('prod_config')
         task.save(update_fields=fields)
-    proxy = args.proxy
-    if not proxy:
-        from swf_epicprod.gke_pilots import settings as gke_settings
-        proxy = gke_settings()['proxy']
-    register_plan(task, proxy, marker=MARKER)
+    plan['generation_plan'] = register(task, args)
     spec = build_evgen_task_params(task)
     verdict = event_service_misplaced(args.site, task)
     plan['submission_verdict'] = verdict or 'accepted'
