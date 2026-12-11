@@ -316,12 +316,31 @@ needed for the interim model):
 The request composer (`/pcs/request/`) is the native intake surface on the
 path to replacing the Google Form, which serves as its guide rather than its
 specification. A requester describes the physics in plain terms — process,
-beams, species, Q², generator, sample variant, event count, PWG and/or DSC
-(distinct fields, each optional), intended use, optional input location and
-configuration repository — and the
+beams, species, Q², generator and its version, sample variant, event count,
+one or more PWGs and/or a DSC, intended use, input location, and the
+configuration repository with its tag or commit — and the
 page shows, live, the physics configurations the system already has that
 match: what they are, where they were produced, and how much. Contact name
-and email are required, prefilled for signed-in users. "Use this"
+and email are required, prefilled for signed-in users. A request naming a
+PWG must give the generator version, the input files, and the configuration
+repository with its tag or commit, so it is complete when submitted (the
+physics coordinators' requirement, 2026-11-23); the service refuses one that
+does not (`PWG_REQUIRED` in `pcs/services.py`). A DSC-only request may leave
+them out. A request naming a PWG also records whether its submitter confirms
+that the simulation was requested in the past or passed the test production
+(`data['requested_or_tested']`, the physics analysis coordinators' request of
+2026-12-07); the confirmation gates nothing. Several PWGs are kept as `data['pwgs']`; the requestor column holds
+them joined, or the first and a count when that exceeds the column.
+
+The background chooser offers overlays only, the configurations a signal is
+mixed with (`k` tags of type OVERLAY or carrying a sources file), never the
+single-source samples they are built from. Each overlay shows the beams it
+was made for and the sources it mixes, with their rates, from the sources
+JSON PCS holds (PCS_BACKGROUND_TAG.md); one whose JSON PCS does not hold says
+the production team confirms its composition. Only overlays made for the
+request's beam energies are offered, and the service refuses a registered
+background made for other beams; a side a tag leaves unrecorded constrains
+nothing. "Use this"
 bases the request on an existing configuration, recording the same
 physics-configuration anchor the CSV import writes, so a composed request
 projects onto campaign editions exactly like an imported one. The mapping is
@@ -339,6 +358,131 @@ this"), and their working group and contact are remembered in per-user
 preferences. The same identity surface is where user-level analysis support
 enters later — the system that knows a user's physics and runs their bulk
 production is positioned to run their analysis over it as well.
+
+### Revising a request
+
+A request made on the form is revised on the form: Revise on the request
+list opens `/pcs/request/?revise=<pk>` filled in from the request, and saving
+updates the request in place (`POST /pcs/api/requests/<pk>/revise/`,
+`services.prodrequest_revise`). Its submitter, the physics analysis
+coordinators and operations may revise it (`services.may_revise_request`).
+Submission and revision go through one check of the form's fields
+(`services._request_form`), with one difference: a revision is saved whatever
+it holds, and the request list shows what a working group's request still
+lacks (Torre Wenaus, 2026-12-03: "obv when we are declaring request to hasve
+incomplete info they have to be reviosable"). A revision replaces the fields
+the form writes and keeps the rest: priority, issue, convener reviews and
+their histories. Each revision is kept in `data['revisions']`, with its time,
+who made it and the earlier value of every field it changed, and is an
+action-stream event; the list shows the latest under the request.
+
+The same people may delete a form request from the form opened on it, after
+a confirmation (`POST /pcs/api/requests/<pk>/delete/`,
+`services.prodrequest_delete`; Torre Wenaus, 2026-12-03: "add confirmed
+delete"). A request that production tasks name as their originating request
+is not deleted. The action-stream event of a deletion carries the whole
+record, columns and data.
+
+A request made before the form had its own generator-version field carries
+the version in its generator text ("MG5_aMC v3.7.0"); the list reads it there
+(`services.request_generator_version`), and the form opened on such a request
+shows it in the version field.
+
+## The request list
+
+The request list (`/pcs/requests/`, Requests → Request list in the user view)
+shows every production request, newest first, from the request form, the
+campaign sheet, sample registrations and legacy submissions. It is laid out
+for the physics coordinators and conveners: what waits on someone comes
+first, then the filters, then the requests.
+
+At the top, side by side, are Requests and Status, each a set of buttons with
+counts, each count a filter. Requests chooses Old form (the campaign sheet,
+sample registrations and legacy submissions), New form or All, one at a
+time, All at first; the chosen one is filled. Status gives the full state of
+the choice, each state once, in four rows: Production (complete, below
+target, not started, delivering with no target, or not in a campaign: the
+request's configuration against its campaign target, as the Production
+column shows), Priority (each level, and no priority), Needs attention
+(missing required information on a working group's new-form request, an open
+issue, a working group's new-form request not confirmed as requested in the
+past or tested, possible duplicates) and Convener review (awaiting review, with
+review, and a new-form request naming no working group, for which no review
+is asked). Every state is shown, an empty one with its zero. Production is a
+set of states, each button on or off, every state on at first except
+Complete: a request whose production is complete is out of request planning
+and is shown only when Complete is turned on (Torre Wenaus, 2026-12-03: "it
+is completed so should not appear in prod request planning."). A Show
+completed requests toggle under the Requests choice turns Complete on and
+off, off at first. Clear all filters returns the list to that first state. Missing
+information and Open issue are solid red, as the labels they select are;
+the open issue answers the physics analysis coordinators' wish to see
+requests with outstanding questions prominently, in red. Below them, the
+Group row filters by working or detector group. Every count is taken within the other filters in
+force, so choosing a working group turns the counts into that group's.
+Working groups are named by the acronym their official name carries (BSM &
+EW, EDT; `working_groups.pwg_short`).
+
+Per request the list shows its source and date, its latest revision, Revise
+for a reader who may revise it (Revising a request), its groups, what needs
+attention (a red Missing label naming what a working group's form request
+lacks, and its issue), its priority, the events requested, its production,
+the physics it asks for, its inputs and configuration, the conveners'
+reviews, its trials, and the other requests that ask for the same physics. The physics
+of a request anchored to a physics configuration is the configuration's
+summary (`physics_config.summary`). Production is the anchored
+configuration's row in the campaign-completion cached product
+(CAMPAIGN_DELIVERY.md, The estimate): its state, the events delivered,
+linked to the delivery basis of the edition that delivered most, and the
+campaign's event target for the configuration. Trials are the trials of the
+request's configuration and of its own tasks, each with its state and event
+count, linked to its page (PCS.md, Trials). A request whose configuration
+no current or producing campaign holds is not in a campaign. The campaign
+sheet wrote working groups as codes (`INCLUSIVE`, `SEMI_INCLUSIVE`, `EDT`,
+`JETS_HF`); they are read as the groups they name
+(`working_groups.PWG_SHEET_CODES`), so the sheet's requests carry their
+working group for the group filter. A requestor
+that is an address is the contact, shown to signed-in readers, not a group.
+
+Two requests ask for the same physics when they are anchored to the same
+physics configuration, or, unanchored, when their process, beams, species,
+Q², generator, sample and background agree; the physics coordinators use this
+to filter out double requests. The filters (search, group, production,
+priority, and the Requests and Status selections) are kept in the URL, and
+the line above the table states in words what is shown. The Google Form is no
+longer used; its responses page (`/pcs/questionnaires/`) remains reachable by
+address.
+
+Priority is set there, as on the campaign plan, by the physics analysis
+coordinators and by operations (swf-monitor AUTHORITY.md, The roles). The
+same people may set a request's issue: what needs settling before the request
+goes ahead, shown as a red label in the list's Needs attention column until it
+is cleared (`data['issue']`, every change kept in `data['issue_history']`;
+`POST /pcs/api/requests/<pk>/issue/`). An issue gates nothing. A
+PWG convener may record a review of any working group's request: approved, or
+returned with a comment for the requester. The convener role is one status,
+the same for every convener whatever their group (Torre Wenaus, 2026-12-07:
+"one 'ok to approve' status not many."). Review is of the working groups'
+requests made on the form, the physics analysis coordinators' process; one with
+no review is counted as not yet reviewed (`data['convener_reviews']`, newest
+last). A review records the reviewer's login and, from their account, their
+name, and is shown as "Jane Doe (jdoe)" (`services.review_signer`). The campaign sheet's, the sample registrations' and the legacy requests
+are not asked for one. A working group's form request whose latest review is
+not an approval, awaiting review or returned, carries a warning, shown in
+amber in the request's Needs attention cell: "No convener approval:
+awaiting review", or "returned by" its convener
+(`services.request_review_warning`, the one check for every surface that
+shows it). A request that names several working groups needs one approval
+(Torre Wenaus, 2026-12-03: "Yes one approver is enough"). A working group's
+form request whose submitter did not confirm that the simulation was requested
+in the past or passed the test production carries a second amber warning,
+"Not confirmed as requested in the past or passed the test production"
+(`services.request_requested_or_tested_warning`); a request made before the
+form asked carries none, and Revise records the confirmation. The warnings and
+the review are informational: nothing is gated
+on them, submission included, and no notification is sent (Torre Wenaus,
+2026-12-01 and 2026-12-03). Conveners are granted by hand on the User admin
+page.
 
 ## Dynamic Public Catalog
 

@@ -818,7 +818,7 @@
     }
 
     window.lockTag = async function() {
-        if (!selectedTagNumber || !confirm('Lock this tag? This cannot be undone.')) return;
+        if (!selectedTagNumber || !(await swfDialog.confirm('Lock this tag? This cannot be undone.'))) return;
         const resp = await apiPost(`${apiBase}/${selectedTagNumber}/lock/`, {});
         if (resp.ok) {
             const tag = allTags.find(t => t.tag_number === selectedTagNumber);
@@ -826,7 +826,7 @@
             window.location.href = `?selected=${encodeURIComponent(label)}`;
         } else {
             const data = await resp.json();
-            alert(data.detail || 'Lock failed');
+            await swfDialog.alert(data.detail || 'Lock failed');
         }
     };
 
@@ -860,7 +860,7 @@
             for (const [field, msgs] of Object.entries(errors)) {
                 msg += `${field}: ${Array.isArray(msgs) ? msgs.join(', ') : msgs}\n`;
             }
-            alert(msg || 'Save failed');
+            await swfDialog.alert(msg || 'Save failed');
         }
     };
 
@@ -978,7 +978,7 @@
             });
             const result = await resp.json();
             if (result.error) {
-                alert('Error: ' + result.error);
+                await swfDialog.alert('Error: ' + result.error);
                 return;
             }
             // Reload into create mode so new/changed fields are visible
@@ -986,7 +986,7 @@
             url.searchParams.set('mode', 'create');
             window.location.href = url.toString();
         } catch (err) {
-            alert('Save failed: ' + err.message);
+            await swfDialog.alert('Save failed: ' + err.message);
         }
     });
 })();

@@ -130,7 +130,7 @@
                         method: 'POST', headers, body: '{}'
                     });
                     if (resp.ok) location.reload();
-                    else { const d = await resp.json(); alert(d.detail || 'Add block failed'); }
+                    else { const d = await resp.json(); await swfDialog.alert(d.detail || 'Add block failed'); }
                 }
                 </script>
             </div>

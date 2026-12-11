@@ -32,7 +32,7 @@
             <button type="button" class="btn btn-success btn-sm" onclick="lockTag()">Lock</button>
             <script>
             async function lockTag() {
-                if (!confirm('Lock this tag? This is irreversible — the tag will become immutable.')) return;
+                if (!(await swfDialog.confirm('Lock this tag? This is irreversible — the tag will become immutable.'))) return;
                 const TAG_API = {p:'physics-tags',e:'evgen-tags',s:'simu-tags',r:'reco-tags'};
                 const csrfToken = document.querySelector('[name=csrfmiddlewaretoken]')?.value || '';
                 const headers = {'Content-Type': 'application/json'};
@@ -41,7 +41,7 @@
                     method: 'POST', headers, body: '{}'
                 });
                 if (resp.ok) location.reload();
-                else { const d = await resp.json(); alert(d.detail || 'Lock failed'); }
+                else { const d = await resp.json(); await swfDialog.alert(d.detail || 'Lock failed'); }
             }
             </script>
             {% endif %}

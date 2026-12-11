@@ -15,7 +15,7 @@ import logging
 
 from django.db import transaction
 
-from .physics_match import (derive_background, derive_evgen, derive_physics,
+from .physics_match import (K_TAG_PROCESSES, derive_background, derive_evgen, derive_physics,
                             invalid_x_window, single_particle_angle)
 from .physics_config import config_name
 
@@ -55,7 +55,7 @@ def derive_registered_sample(did):
     derived = derive_physics(path, beam=_beam_from({}, path))
     if derived is None:
         return None, f'no physics area recognized in {path}'
-    is_background = derived.get('process') in ('BEAMGAS', 'SYNRAD')
+    is_background = derived.get('process') in K_TAG_PROCESSES
     background = None
     background_label = ''
     if is_background:
@@ -238,17 +238,29 @@ def _fits_edition(identity, edition):
     return ''
 
 
+def _beam_path_token(params):
+    """The path segment that names a physics tag's beams, for the candidate
+    pre-filter: ``10x275`` for two beams, ``275GeV`` for the one beam of a
+    single-beam sample (beam gas of one ring), '' when the tag names none
+    (a particle gun), so that no dataset is left out on its beam."""
+    energies = [str(params.get(k) or '') for k in
+                ('beam_energy_electron', 'beam_energy_hadron')]
+    given = [e for e in energies if e and e != 'N/A']
+    if len(given) == 2:
+        return f'{given[0]}x{given[1]}'
+    return f'{given[0]}GeV' if given else ''
+
+
 def task_evgen_candidates(task):
     """The registered EVGEN datasets that can be the task's input: in the
     recorded inventory, matched by no EVGEN-stage record, and deriving to the
     task's own physics tag, evgen tag and sample. The compose page offers
     them when no input resolves (docs/EPICPROD_EVGEN_INPUTS.md, Setting a
-    task's input). A path pre-filter on the beam and Q² tokens keeps the
-    derivation to the plausible few. Reads the snapshot and the record only."""
+    task's input). A path pre-filter on the beam (``_beam_path_token``) and
+    Q² tokens keeps the derivation to the plausible few. Reads the snapshot and the record only."""
     edition = task.dataset
     params = (edition.physics_tag.parameters or {}) if edition.physics_tag else {}
-    beam = (f"{params.get('beam_energy_electron')}x{params.get('beam_energy_hadron')}"
-            if params.get('beam_energy_electron') and params.get('beam_energy_hadron') else '')
+    beam = _beam_path_token(params)
     q2 = str(params.get('q2_range') or '')
     matched = _matched_dids()
     out = []

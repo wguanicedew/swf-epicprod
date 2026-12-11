@@ -206,11 +206,29 @@ except ValueError:
     original = "    _file['no_register'] = True\n"
     if content.count(original) != 1:
         raise ValueError('Unexpected Rucio upload baseline')
-    write(relative, content.replace(original, original + '''    # The queue's advertised pilot-log protocol, selected explicitly.
-    # Keep payload output and other uploads unchanged.
+    write(relative, content.replace(original, original + '''    # Upload only by a protocol the catalog registers (NATIVE_PILOT_CANARY.md,
+    # Uploads by a protocol the catalog refuses). The queue's pilot-log
+    # protocol, when set, is used for logs; every other file goes by the
+    # RSE's best protocol whose write priority is above 0. Rucio's server
+    # reads a priority of 0 as disabled, while the image's client (40.x)
+    # sorts it first and uploaded outputs to BNL_PROD_DISK_1 over davs,
+    # which the server then refused to register (job 6712275).
     log_scheme = os.environ.get('EPICPROD_CANARY_LOG_SCHEME')
     if fspec.filetype == 'log' and log_scheme:
         _file['force_scheme'] = log_scheme
+    else:
+        try:
+            from rucio.rse import rsemanager as _rsemgr
+            _settings = _rsemgr.get_rse_info(rse=fspec.ddmendpoint, vo=upload_client.client.vo)
+            for _domain in ('wan', 'lan'):
+                _writable = [p for p in _settings.get('protocols', [])
+                             if (p.get('domains', {}).get(_domain, {}).get('write') or 0) > 0]
+                if _writable:
+                    _file['force_scheme'] = min(
+                        _writable, key=lambda p: p['domains'][_domain]['write'])['scheme']
+                    break
+        except Exception as error:  # the upload proceeds as the client chooses
+            logger.warning(f'write protocol of {fspec.ddmendpoint} not read: {error}')
 '''))
 
     # The job metrics (EPICPROD_PAYLOAD.md, Scratch disk): the scratch peaks of

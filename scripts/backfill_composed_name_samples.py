@@ -44,7 +44,7 @@ from django.db import transaction  # noqa: E402
 
 from pcs.models import Dataset  # noqa: E402
 from pcs.name_tokens import sample_name_reserved_collision  # noqa: E402
-from pcs.physics_match import derive_physics, taskname_remainder_path  # noqa: E402
+from pcs.physics_match import K_TAG_PROCESSES, derive_physics, taskname_remainder_path  # noqa: E402
 from pcs.services import (  # noqa: E402
     _intake_sample_candidate,
     find_or_create_background_tag,
@@ -102,7 +102,7 @@ def _plan_for(d, remainder, derived, apply_mode):
             'generator': 'EpIC', 'generator_version': epic_versions[0]}
         return plan
 
-    if derived and derived.get('process') not in ('BEAMGAS', 'SYNRAD'):
+    if derived and derived.get('process') not in K_TAG_PROCESSES:
         tag, action = find_or_create_physics_tag(
             derived, created_by='composed_name_backfill',
             dry_run=not apply_mode)

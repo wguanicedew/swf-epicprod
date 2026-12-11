@@ -46,11 +46,18 @@ during a wave of finishing jobs is what the stash covers.
   2.5 files a second). Nothing is copied and nothing is removed. A file
   the storage answers is not there is settled as missing at first sight:
   its upload never completed, it is an undelivered output owed a residual
-  rerun, and retrying it would only repeat the report. A storage probe
-  that does not answer either way is not an absence and is retried. A
-  file that will not register keeps its entry and is tried again on later
-  passes, eight times at most, with its reason kept in the drain's
-  state file beside the storage store. An output under `/TEST/` carries a seven-day lifetime
+  rerun, and retrying it would only repeat the report. A storage or
+  catalog probe that does not answer either way is not an absence: the
+  file is tried again at the next interval without using up an attempt,
+  and the pass records how many went unanswered (on 2026-12-05 a day of
+  failing BNL-XRD checksum queries used up all eight attempts of 2,979
+  outputs that were safe at the door). A file that will not register
+  keeps its entry and is tried again on later passes, eight times at
+  most, with its reason kept in the drain's state file beside the
+  storage store. After the eighth the drain gives the file up: the
+  drain's record lists it, from the whole state file rather than the
+  report window, until it is brought home with `--entry`, and the alarm
+  `stash_given_up` fires for it, one event per dataset. An output under `/TEST/` carries a seven-day lifetime
   once registered, as the payload canaries' do. `--entry <logical name>`
   registers a file already at its deterministic path with no report, the
   hand test of the path and the operator's tool for a lost report.
@@ -58,10 +65,10 @@ during a wave of finishing jobs is what the stash covers.
   dashboard): what is waiting and what it owes, how far each entry got,
   attempts and last error, what the last pass registered, and the JLab
   probe state, from the drain's own account.
-- **Not built yet**: the storage record's stash block, the alarms, the
-  SysConfig keys they read, and the listing of the door under the
-  datasets a task owes, the authority for a stashed file whose report was
-  lost.
+- **Not built yet**: the storage record's stash block, the stale and
+  outage alarms, the SysConfig keys they read, and the listing of the
+  door under the datasets a task owes, the authority for a stashed file
+  whose report was lost.
 
 The stash was first built, on 2026-09-07, on a BNL dCache space
 catalogued in the BNL Rucio instance, with a drain that streamed each
@@ -208,7 +215,7 @@ Served from the registrar's store; no remote call in render.
   registered, read from the registrar's store at projection time.
 - Alarms (alarms.md): stash age over `stash_stale_hours` at warning;
   stash growth while the JLab probe fails beyond `stash_outage_hours`
-  at warning; failed entries at alarm.
+  at warning; entries given up at alarm (`stash_given_up`, built).
 - SysConfig keys, to arrive with the alarms that read them:
   `stash_force`, `stash_stale_hours`, `stash_outage_hours`,
   `stash_max_attempts`. The drain today takes its attempt ceiling from
@@ -218,7 +225,7 @@ Served from the registrar's store; no remote call in render.
 
 At the current 5 TB per day average, a one-day outage stashes 5 TB, a
 wave of thousands of jobs adds a few TB within hours, and continuous
-production for 26.09 raises the rate. Because the stash is the
+production for 26.12 raises the rate. Because the stash is the
 production RSE itself, an outage adds to BNL-XRD what production would
 have written to it anyway; what changes is the timing of the catalog
 rows, not the volume. The RSE's total capacity should be reported so the
@@ -239,8 +246,8 @@ fill fraction can be watched.
    and the door listing for lost reports.
 
 Steps 1 to 3 were completed by 2026-09-08 on the BNL-XRD design, step 1
-on 2026-09-08 with a hand-placed file under `/TEST/`. Step 4 is
-outstanding.
+on 2026-09-08 with a hand-placed file under `/TEST/`. Of step 4, the
+alarm on entries given up is built; the rest is outstanding.
 
 Step 2's acceptance passed on 2026-10-01, for both failover paths. A
 payload canary submitted with `--canary-jlab-unreachable` (swf-monitor

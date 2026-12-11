@@ -38,7 +38,7 @@
       <input type="hidden" name="campaign" value="{{ producing_campaign|default:'' }}">
       <button type="submit" class="btn btn-sm btn-primary"
               title="Refresh the JLab Rucio output snapshot for the current, last, and producing campaigns"
-              onclick="return confirm('Refresh the JLab Rucio snapshot for the current, last, and producing campaigns?');">
+              data-swf-confirm="Refresh the JLab Rucio snapshot for the current, last, and producing campaigns?" data-swf-confirm-ok="Update">
         Update from Rucio
       </button>
     </form>
@@ -75,7 +75,7 @@
     function busy(on) { btn.disabled = on; btn.textContent = on ? 'Updating…' : label; }
     form.addEventListener('submit', async function (e) {
       e.preventDefault();
-      if (!confirm('Re-import 2026 past-campaign output datasets from epic-prod?')) return;
+      if (!(await swfDialog.confirm('Re-import 2026 past-campaign output datasets from epic-prod?'))) return;
       busy(true);
       const token = form.querySelector('[name=csrfmiddlewaretoken]').value;
       try {
@@ -92,15 +92,15 @@
         // Open the push stream ONLY now that the import is queued — never on
         // page load — so viewing the past catalog pins no streaming worker.
         const es = new EventSource("{{ request.META.SCRIPT_NAME }}/api/messages/stream/?msg_types=catalog_import_ready");
-        es.addEventListener('catalog_import_ready', function (ev) {
+        es.addEventListener('catalog_import_ready', async function (ev) {
           let d = {}; try { d = JSON.parse(ev.data); } catch (_) {}
           if (d.source !== 'epic-prod') return;
-          if (d.ok === false) { es.close(); busy(false); alert('epic-prod import failed: ' + (d.error || 'unknown error')); }
+          if (d.ok === false) { es.close(); busy(false); await swfDialog.alert('epic-prod import failed: ' + (d.error || 'unknown error')); }
           else { window.location.reload(); }
         });
       } catch (err) {
         busy(false);
-        alert('Could not queue the epic-prod import: ' + err.message);
+        await swfDialog.alert('Could not queue the epic-prod import: ' + err.message);
       }
     });
   })();
@@ -127,7 +127,7 @@
       {% csrf_token %}
       <input type="hidden" name="name" value="{{ producing_campaign }}">
       <button type="submit" class="btn btn-sm btn-success"
-              onclick="return confirm('Make {{ producing_campaign }} current? {{ promote_cascade_note }}');">
+              data-swf-confirm="Make {{ producing_campaign }} current? {{ promote_cascade_note }}" data-swf-confirm-ok="Make current">
         Make {{ producing_campaign }} current</button>
     </form>
     {% else %}
@@ -204,7 +204,7 @@
         <input type="hidden" name="target" value="{{ instancing.target }}">
         <input type="hidden" name="return_lifecycle" value="{{ active_lifecycle }}">
         <button type="submit" class="btn btn-sm btn-success"
-                onclick="return confirm('Populate {{ instancing.target }} from {{ instancing.source }}? {{ instancing.plan.summary.mint }} edition(s) minted, {{ instancing.plan.summary.merge }} adopted; the plan is recomputed at execution.');">
+                data-swf-confirm="Populate {{ instancing.target }} from {{ instancing.source }}? {{ instancing.plan.summary.mint }} edition(s) minted, {{ instancing.plan.summary.merge }} adopted; the plan is recomputed at execution." data-swf-confirm-ok="Populate">
           Populate {{ instancing.target }} from {{ instancing.source }}</button>
       </form>
       {% else %}
@@ -236,7 +236,7 @@
             <input type="hidden" name="name" value="{{ r.version }}">
             <button type="submit" class="btn btn-sm btn-success py-0 px-2 ms-1"
                     title="Designate {{ r.version }} as PCS last and pull its Rucio snapshot"
-                    onclick="return confirm('Set PCS last to {{ r.version }} and pull snapshot?');">Make last</button>
+                    data-swf-confirm="Set PCS last to {{ r.version }} and pull snapshot?" data-swf-confirm-ok="Make last">Make last</button>
           </form>
           {% else %}
           <button type="button" class="btn btn-sm btn-success py-0 px-2 ms-1" disabled

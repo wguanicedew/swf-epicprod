@@ -1,0 +1,540 @@
+{% extends 'base.html' %}
+{% load swf_fmt %}
+{% load humanize %}
+
+{% block title %}Production requests - PCS{% endblock %}
+
+{% block content %}
+<div class="container-fluid mt-4">
+  <style>
+  .pcs-rl-lead { font-size: 1.05rem; }
+  /* The summary: what waits on someone. Every number is a filter, as
+     prominent as the labels it selects. */
+  .pcs-rl-summary { display: flex; gap: 1.5rem 2.5rem; align-items: flex-start; margin-bottom: 1.25rem; }
+  .pcs-rl-summary > .pcs-rl-requests { flex: none; }
+  .pcs-rl-summary > .pcs-rl-status { flex: 1 1 0; min-width: 0; }
+  .pcs-rl-summary h2 { font-size: 1.15rem; font-weight: 700; margin: 0 0 .5rem 0; }
+  .pcs-rl-acts { display: flex; flex-wrap: wrap; gap: .6rem; }
+  .pcs-rl-status-row { display: flex; align-items: center; gap: .75rem; margin-bottom: .5rem; }
+  .pcs-rl-status-label { flex: none; width: 8.5rem; font-weight: 600; }
+  .pcs-rl-act { display: inline-flex; align-items: center; gap: .5rem; border: 2px solid transparent; border-radius: .4rem;
+                padding: .45rem .8rem; font-size: 1.05rem; font-weight: 600; line-height: 1.3; cursor: pointer; text-align: left; }
+  .pcs-rl-act .pcs-rl-n { font-size: 1.2rem; font-weight: 700; min-width: 1.6rem; text-align: center; }
+  .pcs-rl-act-red { background: #dc3545; border-color: #dc3545; color: #fff; }
+  .pcs-rl-act-amber { background: #ffc107; border-color: #ffc107; color: #212529; }
+  .pcs-rl-act-blue { background: #1f4e79; border-color: #1f4e79; color: #fff; }
+  .pcs-rl-act-plain { background: #fff; border-color: #1f4e79; color: #1f4e79; }
+  .pcs-rl-act.pcs-rl-zero { background: #f1f3f5; border-color: #ced4da; color: #343a40; }
+  .pcs-rl-act.pcs-rl-on { outline: 3px solid #212529; outline-offset: 2px; }
+  .pcs-rl-act.pcs-rl-act-plain.pcs-rl-on { background: #1f4e79; border-color: #1f4e79; color: #fff; }
+  .pcs-rl-bar .filter-link { margin-right: 0.8em; color: #0a58ca; text-decoration: none; white-space: nowrap; }
+  .pcs-rl-bar .filter-link:hover { text-decoration: underline; }
+  .pcs-rl-bar .filter-link.filter-active { font-weight: bold; text-decoration: underline; color: #052c65; }
+  .pcs-rl-bar-row { margin-bottom: 0.45em; font-size: 1.02rem; }
+  .pcs-rl-label { font-weight: 600; margin-right: 0.5em; }
+  .pcs-rl-showing { font-size: 1.1rem; font-weight: 600; margin: .6rem 0 .5rem 0; }
+  .pcs-rl-list td { word-break: break-word; overflow-wrap: anywhere; vertical-align: top; }
+  .pcs-rl-list td.pcs-rl-group { word-break: normal; overflow-wrap: normal; }
+  .pcs-rl-list td.pcs-rl-req { word-break: normal; overflow-wrap: normal; white-space: nowrap; }
+  .pcs-rl-pwg { display: inline-block; border: 1px solid #8fc7e8; border-radius: .3rem; padding: 0 .35rem; margin: 0 .2rem .2rem 0; }
+  .pcs-rl-missing, .pcs-rl-issue { display: inline-block; background: #dc3545; color: #fff; font-weight: 600;
+                    font-size: .95rem; line-height: 1.45; padding: .25rem .5rem; border-radius: .25rem; }
+  .pcs-rl-issue { white-space: pre-line; }
+  .pcs-rl-warning { display: inline-block; background: #ffc107; color: #212529; font-weight: 600;
+                    font-size: .95rem; line-height: 1.45; padding: .25rem .5rem; border-radius: .25rem; }
+  .pcs-rl-st { display: inline-block; font-weight: 600; font-size: .95rem; line-height: 1.4; padding: .2rem .5rem; border-radius: .25rem; white-space: nowrap; }
+  .pcs-rl-st-complete { background: #146c43; color: #fff; }
+  .pcs-rl-st-below { background: #ffc107; color: #212529; }
+  .pcs-rl-st-no_target { background: #6f42c1; color: #fff; }
+  .pcs-rl-st-not_started { background: #495057; color: #fff; }
+  .pcs-rl-st-none { background: #f1f3f5; color: #212529; border: 1px solid #adb5bd; }
+  .pcs-rl-approved { color: #146c43; font-weight: 600; }
+  .pcs-rl-returned { color: #b02a37; font-weight: 600; }
+  .pcs-rl-attn-cell .pcs-rl-panel { left: 0; right: auto; }
+  .pcs-rl-panel { position: absolute; right: 0; top: 100%; z-index: 1050; min-width: 20rem; text-align: left; white-space: normal; }
+  </style>
+
+  <div class="mb-3">
+    <h1 class="mb-1">Production requests</h1>
+    <div class="pcs-rl-lead">{{ total_count }} requests, newest first: {% for key, label, n in sources %}{{ n }} {% if key == 'form' %}made on the request form{% elif key == 'sheet' %}from the campaign sheet{% elif key == 'registered' %}from sample registrations{% else %}from legacy submissions{% endif %}{% if not forloop.last %}, {% endif %}{% endfor %}.
+      New requests are made on the <a href="{% url 'pcs:pcs_request_composer' %}{% if user_view %}?user_view=1{% endif %}">request form</a>.
+      {% if delivery_campaigns %}Delivered events are from the {{ delivery_campaigns|join:", " }} campaign delivery record, rebuilt nightly.{% endif %}</div>
+    {% if convener %}<div class="pcs-rl-lead">As a PWG convener you can approve or return any working group's request made on the request form. A review is informational; nothing waits on it.</div>{% endif %}
+  </div>
+
+  <div class="pcs-rl-summary">
+    <div class="pcs-rl-requests">
+      <h2>Requests</h2>
+      <div class="pcs-rl-acts">
+        {% for key, label, title, n in form_categories %}<button type="button" class="pcs-rl-act pcs-rl-act-plain"
+                data-filter="source" data-value="{{ key }}" data-label="{{ label }}" title="{{ title }}">
+          <span class="pcs-rl-n" data-facet-count="source" data-facet-value="{{ key }}">{{ n }}</span><span>{{ label|capfirst }}</span></button>
+        {% endfor %}
+        <button type="button" class="pcs-rl-act pcs-rl-act-plain pcs-rl-on" data-filter="source" data-value=""
+                title="Every request, old form and new">
+          <span class="pcs-rl-n" data-facet-count="source" data-facet-value="">{{ total_count }}</span><span>All</span></button>
+      </div>
+      <div class="pcs-rl-acts mt-2">
+        <button type="button" class="pcs-rl-act pcs-rl-act-plain" id="pcs-rl-show-complete"
+                title="Requests whose production is complete: off at first, since delivered requests are out of planning. The same as Complete under Production.">
+          <span class="pcs-rl-n" id="pcs-rl-complete-n">0</span><span>Show completed requests</span></button>
+      </div>
+    </div>
+    <div class="pcs-rl-status">
+      <h2>Status</h2>
+      <div class="pcs-rl-status-row">
+        <span class="pcs-rl-status-label" title="The production of the request's physics configuration in its campaign, against the campaign's event target. Each state is shown when its button is on; Complete is off at first, as delivered requests are out of planning.">Production</span>
+        <div class="pcs-rl-acts">
+          {% for key, label, n in completeness %}<button type="button" class="pcs-rl-act pcs-rl-act-plain" data-filter="completeness" data-value="{{ key }}" data-label="{{ label|lower }}"
+                  title="{% if key == 'complete' %}Requests whose production is complete: off at first, since delivered requests are out of planning. Click to show or hide them.{% else %}The production of the request's physics configuration in its campaign, against the campaign's event target. Click to show or hide.{% endif %}">
+            <span class="pcs-rl-n" data-facet-count="completeness" data-facet-value="{{ key }}">{{ n }}</span><span>{{ label }}</span></button>
+          {% endfor %}
+        </div>
+      </div>
+      <div class="pcs-rl-status-row">
+        <span class="pcs-rl-status-label">Priority</span>
+        <div class="pcs-rl-acts">
+          {% for key, label, n in priorities %}<button type="button" class="pcs-rl-act {% if key == 'none' %}pcs-rl-act-amber{% else %}pcs-rl-act-plain{% endif %}" data-filter="prio" data-value="{{ key }}" data-toggle-off="1"
+                  data-label="{% if key == 'none' %}no priority{% else %}priority {{ label }}{% endif %}"
+                  title="{% if key == 'none' %}No priority yet. The physics analysis coordinators and operations set it.{% else %}Priority {{ label }}, set by the physics analysis coordinators or operations{% endif %}">
+            <span class="pcs-rl-n" data-facet-count="prio" data-facet-value="{{ key }}">{{ n }}</span><span>{% if key == 'none' %}No priority{% else %}Priority {{ label }}{% endif %}</span></button>
+          {% endfor %}
+        </div>
+      </div>
+      <div class="pcs-rl-status-row">
+        <span class="pcs-rl-status-label">Needs attention</span>
+        <div class="pcs-rl-acts">
+        <button type="button" class="pcs-rl-act pcs-rl-act-red" data-toggle="missing"
+                title="A working group's request on the new form that lacks the generator version, the input files, or the configuration repository and its tag or commit. The requester completes it.">
+          <span class="pcs-rl-n" data-count="missing">0</span><span>Missing information</span></button>
+        <button type="button" class="pcs-rl-act pcs-rl-act-red" data-toggle="issue"
+                title="An issue the physics analysis coordinators or operations have set: what needs settling before the request goes ahead.">
+          <span class="pcs-rl-n" data-count="issue">0</span><span>Open issue</span></button>
+        <button type="button" class="pcs-rl-act pcs-rl-act-amber" data-toggle="unconfirmed"
+                title="A working group's request on the new form whose submitter did not confirm that the simulation was requested in the past or passed the test production. A warning only: nothing is prevented.">
+          <span class="pcs-rl-n" data-count="unconfirmed">0</span><span>Not confirmed as requested or tested</span></button>
+        <button type="button" class="pcs-rl-act pcs-rl-act-blue" data-toggle="dup"
+                title="A request that asks for the same physics configuration as another request, or, without one, the same physics and background.">
+          <span class="pcs-rl-n" data-count="dup">0</span><span>Possible duplicates</span></button>
+        </div>
+      </div>
+      <div class="pcs-rl-status-row">
+        <span class="pcs-rl-status-label">Convener review</span>
+        <div class="pcs-rl-acts">
+        <button type="button" class="pcs-rl-act pcs-rl-act-blue" data-toggle="unreviewed"
+                title="A working group's request on the new form that no convener of the group has reviewed. A review is informational; nothing is gated on it.">
+          <span class="pcs-rl-n" data-count="unreviewed">0</span><span>Awaiting review</span></button>
+        <button type="button" class="pcs-rl-act pcs-rl-act-plain" data-toggle="reviewed"
+                title="A request a convener has reviewed: approved, or returned with a comment.">
+          <span class="pcs-rl-n" data-count="reviewed">0</span><span>With review</span></button>
+        <button type="button" class="pcs-rl-act pcs-rl-act-plain" data-toggle="nopwg"
+                title="A request on the new form that names no working group, so no convener review is asked.">
+          <span class="pcs-rl-n" data-count="nopwg">0</span><span>No PWG, no review</span></button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div id="pcs-rl-bar" class="pcs-rl-bar mb-2">
+    <div class="pcs-rl-bar-row d-flex align-items-center gap-2">
+      <span class="pcs-rl-label">Search:</span>
+      <input type="search" id="pcs-rl-q" class="form-control" style="width:26em;"
+             placeholder="physics / group / description...">
+      <button type="button" id="pcs-rl-clear" class="btn btn-sm btn-secondary">Clear all filters</button>
+    </div>
+    <div class="pcs-rl-bar-row">
+      <span class="pcs-rl-label">Group:</span>
+      <a href="#" data-filter="group" data-value="" class="filter-link filter-active">All</a>
+      {% for g, label, n in groups %}<a href="#" data-filter="group" data-value="{{ g }}" data-label="{{ label }}"{% if label != g %} title="{{ g }}"{% endif %} class="filter-link">{{ label }} (<span data-facet-count="group" data-facet-value="{{ g }}">{{ n }}</span>)</a>{% endfor %}
+    </div>
+  </div>
+  <div class="pcs-rl-showing" id="pcs-rl-showing">Showing all {{ total_count }} requests</div>
+
+  {% csrf_token %}
+  <table class="table table-sm table-striped align-middle pcs-rl-list swf-latch-head swf-sortable" style="width:auto;">
+    <thead>
+      <tr>
+        <th>Request</th>
+        <th style="min-width:10rem">Group</th>
+        {# Third, after the pinned pair (the house table pins the first two columns). #}
+        <th style="min-width:13rem" title="Missing required information, warnings, and the issue the physics analysis coordinators or operations have set; none gates anything">Needs attention</th>
+        <th title="The group's production order, 1 first; set by the physics analysis coordinators and operations">Priority</th>
+        <th title="Events the request asks for">Events requested</th>
+        <th style="min-width:11rem" title="The configuration's events delivered in its campaign, against the campaign's event target for it: complete, below target, not started, delivering with no target, or not in a current or producing campaign">Production</th>
+        <th style="min-width:20rem">Physics</th>
+        <th style="min-width:14rem" title="What a working group's request must give: generator version, input files, configuration repository and its tag or commit">Inputs and configuration</th>
+        <th style="min-width:11rem" title="A convener's review of the request: informational, nothing waits on it">Convener review</th>
+        <th title="Trials of the request's configuration and of its own tasks: small, real runs through the production path, counting toward no physics. Each links to its page.">Trials</th>
+        <th title="Other requests that ask for the same physics configuration, or the same physics and background">Same physics as</th>
+      </tr>
+    </thead>
+    <tbody>
+      {% for r in requests %}
+      <tr class="pcs-rl-data" id="req-{{ r.pk }}"
+          data-group="{{ r.group_filter }}" data-source="{{ r.form_filter }}"
+          data-prio="{{ r.prio_key }}" data-completeness="{{ r.state }}"
+          data-dup="{% if r.duplicates %}1{% else %}0{% endif %}"
+          data-missing="{% if r.missing %}1{% else %}0{% endif %}"
+          data-issue="{% if r.issue %}1{% else %}0{% endif %}"
+          data-unconfirmed="{% if r.confirm_warning %}1{% else %}0{% endif %}"
+          data-unreviewed="{% if r.unreviewed %}1{% else %}0{% endif %}"
+          data-reviewed="{% if r.reviewed %}1{% else %}0{% endif %}"
+          data-nopwg="{% if r.nopwg %}1{% else %}0{% endif %}"
+          data-search="{{ r.physics|lower }} {{ r.pc_label|lower }} {{ r.group_filter|lower }} {{ r.description|lower }} {{ r.simu_path|lower }} {{ r.issue.text|lower }} req#{{ r.pk }}">
+        <td class="pcs-rl-req" data-order="{{ r.pk }}">req#{{ r.pk }}<div>{{ r.source_label }}</div><div>{{ r.created|date:"Y-m-d" }}</div>{% if r.contact %}<div>{{ r.contact }}</div>{% endif %}
+          {% if r.revised %}<div title="{{ r.revised.count }} revision{{ r.revised.count|pluralize }}; the request's history keeps what each changed">revised {{ r.revised.at|date:"Y-m-d" }}{% if r.revised.by %} by {{ r.revised.by }}{% endif %}</div>{% endif %}
+          {% if r.revisable %}<a class="btn btn-sm btn-dark-green mt-1" href="{% url 'pcs:pcs_request_composer' %}?revise={{ r.pk }}{% if user_view %}&amp;user_view=1{% endif %}"
+             title="Open the request form on this request to change or complete it">Revise</a>{% endif %}</td>
+        <td class="pcs-rl-group">
+          {% for g, label in r.pwg_labels %}<span class="pcs-rl-pwg"{% if label != g %} title="{{ g }}"{% endif %}>{{ label }}</span>{% endfor %}
+          {% if r.dsc %}<div>{{ r.dsc }}</div>{% endif %}
+          {% if not r.pwgs and not r.dsc %}&mdash;{% endif %}
+        </td>
+        <td class="pcs-rl-attn-cell" style="position:relative;" data-pk="{{ r.pk }}" data-current="{{ r.issue.text|default:'' }}"
+            data-order="{% if r.missing or r.issue %}2{% elif r.review_warning or r.confirm_warning %}1{% else %}0{% endif %}">
+          <div class="mb-1 pcs-rl-warning-slot">{% if r.review_warning %}<span class="pcs-rl-warning" title="A working group's request on the new form without a convener's approval. A warning only: nothing is prevented.">{{ r.review_warning }}</span>{% endif %}</div>
+          {% if r.confirm_warning %}<div class="mb-1"><span class="pcs-rl-warning" title="The submitter did not confirm that the simulation was requested in the past or passed the test production. A warning only: nothing is prevented. Revise records the confirmation.">{{ r.confirm_warning }}</span></div>{% endif %}
+          {% if r.missing %}<div class="mb-1"><span class="pcs-rl-missing" title="What a working group's request must give and this one does not. Its submitter, the physics analysis coordinators and operations can add it with Revise.">Missing: {{ r.missing|join:", " }}</span></div>{% endif %}
+          <span class="pcs-rl-issue-value">{% if r.issue %}<span class="pcs-rl-issue">{{ r.issue.text }}</span><div>{{ r.issue.by }}, {{ r.issue_at|date:"Y-m-d" }}</div>{% elif not r.missing and not r.review_warning and not r.confirm_warning %}&mdash;{% endif %}</span>
+          {% if may_set_priority %}<button type="button" class="btn btn-sm btn-dark-green ms-1 pcs-rl-issue-open">{% if r.issue %}Edit issue{% else %}Set issue{% endif %}</button>{% endif %}
+        </td>
+        <td class="text-nowrap pcs-rl-priority" style="position:relative;" data-pk="{{ r.pk }}" data-current="{{ r.priority|default_if_none:'' }}"
+            data-order="{{ r.priority|default_if_none:99 }}">
+          <span class="pcs-rl-priority-value">{{ r.priority|default_if_none:"unset" }}</span>
+          {% if may_set_priority %}<button type="button" class="btn btn-sm btn-dark-green ms-1 pcs-rl-priority-open">Set</button>{% endif %}
+        </td>
+        <td class="text-nowrap" data-order="{{ r.nevents|default_if_none:0 }}">{% if r.nevents %}{{ r.nevents|intcomma }}{% else %}&mdash;{% endif %}</td>
+        <td data-order="{% if r.production %}{{ r.production.order }}{% else %}-1{% endif %}">
+          {% if r.production %}
+          <span class="pcs-rl-st pcs-rl-st-{{ r.state }}">{% if r.state == 'complete' %}Complete{% elif r.state == 'below' %}{{ r.production.pct }}% of target{% elif r.state == 'no_target' %}Delivering, no target{% elif r.state == 'not_started' %}Not started{% else %}Not in a campaign{% endif %}</span>
+          {% if r.production.delivered %}<div class="text-nowrap">{% if r.production.basis_edition %}<a href="{% url 'pcs:status_grid_basis' %}?campaign={{ r.production.campaign|urlencode }}&pc={{ r.pc_label|urlencode }}&edition={{ r.production.basis_edition|urlencode }}{% if user_view %}&user_view=1{% endif %}" title="The datasets and files this count was summed from">{{ r.production.delivered|intcomma }}</a>{% else %}{{ r.production.delivered|intcomma }}{% endif %} delivered</div>{% endif %}
+          {% if r.production.target %}<div class="text-nowrap" title="The campaign's event target for this configuration ({{ r.production.target_source }})">of {{ r.production.target|intcomma }} target</div>{% endif %}
+          <div>{{ r.production.campaign }}{% if r.production.in_flight %}, in production now{% endif %}</div>
+          {% else %}<span class="pcs-rl-st pcs-rl-st-none">Not in a campaign</span>{% endif %}
+        </td>
+        <td>
+          {% if r.anchor %}<a href="{% url 'pcs:pcs_edition_data' name=r.anchor %}{% if user_view %}?user_view=1{% endif %}">{{ r.pc_label|default:r.anchor }}</a>{% endif %}
+          {% if r.physics %}<div>{{ r.physics }}</div>{% endif %}
+          {% if r.description %}<div>{{ r.description }}</div>{% endif %}
+        </td>
+        <td>
+          {% if r.generator_version %}<div>Generator version {{ r.generator_version }}</div>{% endif %}
+          {% if r.simu_path %}<div>Inputs: {{ r.simu_path }}</div>{% endif %}
+          {% if r.repository %}<div>Configuration: {{ r.repository }}{% if r.repository_ref %} at {{ r.repository_ref }}{% endif %}</div>{% endif %}
+        </td>
+        <td class="pcs-rl-review" style="position:relative;" data-pk="{{ r.pk }}">
+          <span class="pcs-rl-review-value">
+          {% if r.review %}<span class="pcs-rl-{{ r.review.verdict }}">{{ r.review.verdict }}</span> by {{ r.review.who }}{% if r.review.comment %}: {{ r.review.comment }}{% endif %}{% if r.review_count > 1 %} ({{ r.review_count }} reviews){% endif %}
+          {% elif r.unreviewed %}not yet reviewed{% elif r.source == 'form' and not r.pwgs %}no PWG, so no review{% else %}&mdash;{% endif %}
+          </span>
+          {% if r.may_review %}<div><button type="button" class="btn btn-sm btn-dark-green pcs-rl-review-open">Review</button></div>{% endif %}
+        </td>
+        <td class="pcs-rl-trials" data-order="{{ r.trials|length }}">
+          {% for t in r.trials %}<div class="mb-1"><a href="{% url 'pcs:trial_detail' name=t.name %}{% if user_view %}?user_view=1{% endif %}" title="{{ t.name }}">Trial {{ t.number|default:1 }}</a>
+            <span class="pcs-rl-st {{ t.state|state_class }}">{{ t.state }}</span>{% if t.events %}<div class="text-nowrap">{{ t.events|intcomma }} events</div>{% endif %}</div>
+          {% empty %}&mdash;{% endfor %}
+        </td>
+        <td>{% for pk in r.duplicates %}<a href="#req-{{ pk }}">req#{{ pk }}</a>{% if not forloop.last %}, {% endif %}{% empty %}&mdash;{% endfor %}</td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+  {# Outside the table: the house sortable table takes no colspan rows. #}
+  {% if not requests %}<div>No production requests yet.</div>{% endif %}
+  <div id="pcs-rl-empty" style="display:none">No requests match the current filters.</div>
+</div>
+
+<script>
+(function () {
+  function csrf() {
+    const input = document.querySelector('[name=csrfmiddlewaretoken]');
+    return input ? input.value : '';
+  }
+  const api = '{{ request.META.SCRIPT_NAME }}/pcs/api/requests/';
+
+  // One small panel at a time, under the cell that opened it.
+  let open = null;
+  function closePanel() { if (open) { open.panel.remove(); open = null; } }
+  function post(path, body) {
+    return fetch(api + path, {
+      method: 'POST', credentials: 'same-origin',
+      headers: {'Content-Type': 'application/json', 'X-CSRFToken': csrf()},
+      body: JSON.stringify(body),
+    }).then(r => r.json().catch(() => ({})).then(j => {
+      if (!r.ok) throw new Error(j.detail || j.error || ('HTTP ' + r.status));
+      return j;
+    }));
+  }
+  function panel(cell, html) {
+    closePanel();
+    const div = document.createElement('div');
+    div.className = 'pcs-rl-panel card card-body p-2 shadow';
+    div.innerHTML = html;
+    cell.appendChild(div);
+    open = {cell: cell, panel: div};
+    div.addEventListener('click', e => e.stopPropagation());
+    div.querySelector('[data-role=cancel]').addEventListener('click', closePanel);
+    return div;
+  }
+  function esc(s) {
+    return String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+  }
+
+  document.querySelectorAll('.pcs-rl-priority-open').forEach(b => b.addEventListener('click', e => {
+    e.stopPropagation();
+    const cell = b.closest('.pcs-rl-priority');
+    const div = panel(cell,
+      '<select class="form-select form-select-sm mb-2" data-role="level"><option value="">unset</option>' +
+      '<option value="1">1 (highest)</option><option value="2">2</option><option value="3">3</option></select>' +
+      '<input class="form-control form-control-sm mb-2" data-role="comment" placeholder="comment (optional)">' +
+      '<div class="d-flex gap-2 align-items-center"><button type="button" class="btn btn-sm btn-primary" data-role="save">Save</button>' +
+      '<button type="button" class="btn btn-sm btn-secondary" data-role="cancel">Cancel</button><span data-role="status"></span></div>');
+    div.querySelector('[data-role=level]').value = cell.dataset.current || '';
+    div.querySelector('[data-role=save]').addEventListener('click', () => {
+      const level = div.querySelector('[data-role=level]').value;
+      const st = div.querySelector('[data-role=status]');
+      st.textContent = 'Saving...';
+      post(cell.dataset.pk + '/priority/', {priority: level ? parseInt(level, 10) : null,
+                                            comment: div.querySelector('[data-role=comment]').value.trim()})
+        .then(j => {
+          const v = j.priority == null ? '' : String(j.priority);
+          cell.dataset.current = v;
+          cell.querySelector('.pcs-rl-priority-value').textContent = v || 'unset';
+          cell.closest('tr').dataset.prio = v || 'none';
+          closePanel();
+          apply();
+        }).catch(err => { st.textContent = err.message; st.style.color = '#b02a37'; });
+    });
+  }));
+
+  document.querySelectorAll('.pcs-rl-review-open').forEach(b => b.addEventListener('click', e => {
+    e.stopPropagation();
+    const cell = b.closest('.pcs-rl-review');
+    const div = panel(cell,
+      '<div class="mb-1">Your review, for the requester and the coordinators. It gates nothing.</div>' +
+      '<textarea class="form-control form-control-sm mb-2" rows="3" data-role="comment" placeholder="comment (required to return the request)"></textarea>' +
+      '<div class="d-flex gap-2 align-items-center flex-wrap">' +
+      '<button type="button" class="btn btn-sm btn-success" data-role="approved">Approve</button>' +
+      '<button type="button" class="btn btn-sm btn-warning" data-role="returned">Return</button>' +
+      '<button type="button" class="btn btn-sm btn-secondary" data-role="cancel">Cancel</button><span data-role="status"></span></div>');
+    ['approved', 'returned'].forEach(verdict => div.querySelector('[data-role=' + verdict + ']').addEventListener('click', () => {
+      const comment = div.querySelector('[data-role=comment]').value.trim();
+      const st = div.querySelector('[data-role=status]');
+      st.textContent = 'Saving...';
+      post(cell.dataset.pk + '/convener-review/', {verdict: verdict, comment: comment})
+        .then(j => {
+          const r = j.review;
+          cell.querySelector('.pcs-rl-review-value').innerHTML =
+            '<span class="pcs-rl-' + esc(r.verdict) + '">' + esc(r.verdict) + '</span> by ' + esc(r.who || r.by) +
+            (r.comment ? ': ' + esc(r.comment) : '') + (j.reviews > 1 ? ' (' + j.reviews + ' reviews)' : '');
+          cell.closest('tr').dataset.unreviewed = '0';
+          cell.closest('tr').dataset.reviewed = '1';
+          // The warning as the server's one check now gives it.
+          const slot = cell.closest('tr').querySelector('.pcs-rl-warning-slot');
+          if (slot) slot.innerHTML = j.warning ? '<span class="pcs-rl-warning">' + esc(j.warning) + '</span>' : '';
+          closePanel();
+          apply();
+        }).catch(err => { st.textContent = err.message; st.style.color = '#b02a37'; });
+    }));
+  }));
+  function issueToday() {
+    return new Date().toLocaleDateString('en-CA', {timeZone: 'America/New_York'});
+  }
+  document.querySelectorAll('.pcs-rl-issue-open').forEach(b => b.addEventListener('click', e => {
+    e.stopPropagation();
+    const cell = b.closest('.pcs-rl-attn-cell');
+    const div = panel(cell,
+      '<div class="mb-1">What needs settling before this request goes ahead, shown in red on the list. It gates nothing.</div>' +
+      '<textarea class="form-control form-control-sm mb-2" rows="3" data-role="text" maxlength="2000"></textarea>' +
+      '<div class="d-flex gap-2 align-items-center flex-wrap">' +
+      '<button type="button" class="btn btn-sm btn-primary" data-role="save">Save</button>' +
+      (cell.dataset.current ? '<button type="button" class="btn btn-sm btn-secondary" data-role="clear">Clear the issue</button>' : '') +
+      '<button type="button" class="btn btn-sm btn-secondary" data-role="cancel">Cancel</button><span data-role="status"></span></div>');
+    const ta = div.querySelector('[data-role=text]');
+    ta.value = cell.dataset.current || '';
+    function send(text) {
+      const st = div.querySelector('[data-role=status]');
+      st.textContent = 'Saving...';
+      post(cell.dataset.pk + '/issue/', {issue: text})
+        .then(j => {
+          const v = j.issue ? j.issue.text : '';
+          const tr = cell.closest('tr');
+          cell.dataset.current = v;
+          cell.querySelector('.pcs-rl-issue-value').innerHTML = v
+            ? '<span class="pcs-rl-issue">' + esc(v) + '</span><div>' + esc(j.issue.by) + ', ' + issueToday() + '</div>'
+            : (tr.dataset.missing === '1' ? '' : '&mdash;');
+          b.textContent = v ? 'Edit issue' : 'Set issue';
+          tr.dataset.issue = v ? '1' : '0';
+          closePanel();
+          apply();
+        }).catch(err => { st.textContent = err.message; st.style.color = '#b02a37'; });
+    }
+    div.querySelector('[data-role=save]').addEventListener('click', () => send(ta.value.trim()));
+    const clear = div.querySelector('[data-role=clear]');
+    if (clear) clear.addEventListener('click', () => send(''));
+  }));
+  document.addEventListener('click', e => { if (open && !open.cell.contains(e.target)) closePanel(); });
+
+  // Filters, kept in the URL so a filtered list is a link. Every count on
+  // the page is taken within the other filters in force, so choosing a
+  // group turns the summary into that group's.
+  const rows = Array.from(document.querySelectorAll('tr.pcs-rl-data'));
+  const total = rows.length;
+  const empty = document.getElementById('pcs-rl-empty');
+  const showing = document.getElementById('pcs-rl-showing');
+  const q = document.getElementById('pcs-rl-q');
+  // The Status buttons: each a state of a request of either form, counted
+  // within the form and the other filters chosen.
+  const TOGGLES = ['missing', 'issue', 'unconfirmed', 'unreviewed', 'reviewed', 'nopwg', 'dup'];
+  const TOGGLE_TEXT = {missing: 'missing information', issue: 'with an open issue',
+                       unconfirmed: 'not confirmed as requested or tested',
+                       unreviewed: 'awaiting review', reviewed: 'with review', nopwg: 'no PWG, no review',
+                       dup: 'possible duplicates'};
+  // The facet rows: group (a request may name several), source and
+  // priority, one value each, one URL parameter each.
+  const FACETS = ['group', 'source', 'prio'];
+  const FACET_TEXT = {completeness: {}};
+  FACETS.forEach(f => { FACET_TEXT[f] = {}; });
+  // Production is a set of states, each button on or off. Complete is off at
+  // first: delivered requests are out of request planning (Torre Wenaus,
+  // 2026-12-03: "it is completed so should not appear in prod request
+  // planning. mazke completed unselected by default."). The URL carries the
+  // states on, comma-separated, only when they differ from that; an older
+  // link's single state reads as that state alone.
+  const PRODUCTION = Array.from(document.querySelectorAll('[data-filter=completeness]')).map(b => b.dataset.value);
+  const PRODUCTION_DEFAULT = PRODUCTION.filter(v => v !== 'complete');
+  const showComplete = document.getElementById('pcs-rl-show-complete');
+  const sameSet = (a, b) => a.size === b.length && b.every(v => a.has(v));
+  document.querySelectorAll('[data-filter]').forEach(a => {
+    if (a.dataset.value && a.dataset.label) FACET_TEXT[a.dataset.filter][a.dataset.value] = a.dataset.label;
+  });
+  function facetHas(tr, f, value) {
+    return (f === 'group' || f === 'source') ? (tr.dataset[f] || '').split('||').includes(value) : tr.dataset[f] === value;
+  }
+  const params = new URL(window.location.href).searchParams;
+  const state = {
+    q: (params.get('q') || '').trim(),
+    // pwg= and form=1 are the earlier list's links.
+    group: params.get('group') || params.get('pwg') || '',
+    // Older links named the record a request came from.
+    source: ({form: 'new', new_awaiting: 'new', new_nopwg: 'new', new_reviewed: 'new',
+              sheet: 'old', registered: 'old', ingest: 'old'})[params.get('source')]
+            || params.get('source') || (params.get('form') === '1' ? 'new' : ''),
+    completeness: params.has('completeness')
+      ? new Set(params.get('completeness').split(',').filter(v => PRODUCTION.includes(v)))
+      : new Set(PRODUCTION_DEFAULT),
+    prio: params.get('prio') || (params.get('noprio') === '1' ? 'none' : ''),
+  };
+  TOGGLES.forEach(t => { state[t] = params.get(t) === '1'; });
+
+  function passes(tr, skip) {
+    if (!skip.q && state.q && !(tr.dataset.search || '').includes(state.q.toLowerCase())) return false;
+    for (const f of FACETS) { if (!skip[f] && state[f] && !facetHas(tr, f, state[f])) return false; }
+    if (!skip.completeness && !state.completeness.has(tr.dataset.completeness)) return false;
+    for (const t of TOGGLES) {
+      if (!skip[t] && state[t] && tr.dataset[t] !== '1') return false;
+    }
+    return true;
+  }
+  function count(skip, test) {
+    let n = 0;
+    rows.forEach(tr => { if (passes(tr, skip) && test(tr)) n += 1; });
+    return n;
+  }
+
+  function apply() {
+    let n = 0;
+    rows.forEach(tr => {
+      const ok = passes(tr, {});
+      tr.style.display = ok ? '' : 'none';
+      if (ok) n += 1;
+    });
+    empty.style.display = (rows.length && !n) ? '' : 'none';
+
+    // What is shown, in words.
+    const parts = [];
+    if (state.group) parts.push(FACET_TEXT.group[state.group] || state.group);
+    if (state.source) parts.push(FACET_TEXT.source[state.source] || state.source);
+    if (sameSet(state.completeness, PRODUCTION_DEFAULT)) parts.push('production not complete');
+    else if (!sameSet(state.completeness, PRODUCTION)) {
+      parts.push(state.completeness.size
+        ? 'production ' + PRODUCTION.filter(v => state.completeness.has(v)).map(v => FACET_TEXT.completeness[v] || v).join(', ')
+        : 'no production state chosen');
+    }
+    if (state.prio) parts.push(FACET_TEXT.prio[state.prio] || (state.prio === 'none' ? 'no priority' : 'priority ' + state.prio));
+    TOGGLES.forEach(t => { if (state[t]) parts.push(TOGGLE_TEXT[t]); });
+    if (state.q) parts.push('matching "' + state.q + '"');
+    showing.textContent = parts.length
+      ? 'Showing ' + n + ' of ' + total + ' requests: ' + parts.join(' · ')
+      : 'Showing all ' + total + ' requests';
+
+    // Status: missing information, issues, priority, review, duplicates.
+    const actCounts = {};
+    TOGGLES.forEach(t => { actCounts[t] = count({[t]: true}, tr => tr.dataset[t] === '1'); });
+    document.querySelectorAll('[data-count]').forEach(el => {
+      const v = actCounts[el.dataset.count];
+      el.textContent = v;
+      el.closest('.pcs-rl-act').classList.toggle('pcs-rl-zero', !v);
+    });
+    document.querySelectorAll('[data-toggle]').forEach(b => b.classList.toggle('pcs-rl-on', !!state[b.dataset.toggle]));
+
+    // The facet rows, each value counted within the other filters.
+    document.querySelectorAll('[data-facet-count]').forEach(el => {
+      const f = el.dataset.facetCount, value = el.dataset.facetValue;
+      el.textContent = count({[f]: true}, tr => value === '' || facetHas(tr, f, value));
+    });
+    // A filter link is marked active; a filter button (the Requests
+    // categories) is outlined when on and greyed at zero.
+    FACETS.forEach(f => document.querySelectorAll('[data-filter=' + f + ']').forEach(a =>
+      a.classList.toggle(a.tagName === 'BUTTON' ? 'pcs-rl-on' : 'filter-active', a.dataset.value === state[f])));
+    document.querySelectorAll('[data-filter=completeness]').forEach(b =>
+      b.classList.toggle('pcs-rl-on', state.completeness.has(b.dataset.value)));
+    // Show completed requests, under the Requests choice: the Complete state.
+    const completeN = count({completeness: true}, tr => tr.dataset.completeness === 'complete');
+    document.getElementById('pcs-rl-complete-n').textContent = completeN;
+    showComplete.classList.toggle('pcs-rl-on', state.completeness.has('complete'));
+    showComplete.classList.toggle('pcs-rl-zero', !completeN);
+    document.querySelectorAll('button[data-filter] [data-facet-count]').forEach(el =>
+      el.closest('.pcs-rl-act').classList.toggle('pcs-rl-zero', el.textContent === '0'));
+
+    const url = new URL(window.location.href);
+    ['pwg', 'form', 'red', 'state', 'noprio'].forEach(k => url.searchParams.delete(k));
+    ['q'].concat(FACETS).forEach(k => {
+      if (state[k]) url.searchParams.set(k, state[k]); else url.searchParams.delete(k);
+    });
+    TOGGLES.forEach(t => { if (state[t]) url.searchParams.set(t, '1'); else url.searchParams.delete(t); });
+    if (sameSet(state.completeness, PRODUCTION_DEFAULT)) url.searchParams.delete('completeness');
+    else url.searchParams.set('completeness', PRODUCTION.filter(v => state.completeness.has(v)).join(','));
+    history.replaceState(null, '', url);
+  }
+
+  q.value = state.q;
+  q.addEventListener('input', () => { state.q = q.value.trim(); apply(); });
+  FACETS.forEach(f => document.querySelectorAll('[data-filter=' + f + ']').forEach(a => a.addEventListener('click', e => {
+    e.preventDefault();
+    // One value of a facet is chosen at a time. A Requests button is a
+    // choice of one (All among them); a Status value button turns off again.
+    state[f] = (a.dataset.toggleOff && state[f] === a.dataset.value) ? '' : a.dataset.value;
+    apply();
+  })));
+  function toggleProduction(v) {
+    if (state.completeness.has(v)) state.completeness.delete(v); else state.completeness.add(v);
+    apply();
+  }
+  document.querySelectorAll('[data-filter=completeness]').forEach(b => b.addEventListener('click', e => {
+    e.preventDefault();
+    toggleProduction(b.dataset.value);
+  }));
+  showComplete.addEventListener('click', () => toggleProduction('complete'));
+  document.querySelectorAll('[data-toggle]').forEach(b => b.addEventListener('click', () => {
+    state[b.dataset.toggle] = !state[b.dataset.toggle]; apply();
+  }));
+  document.getElementById('pcs-rl-clear').addEventListener('click', () => {
+    state.q = ''; FACETS.forEach(f => { state[f] = ''; });
+    state.completeness = new Set(PRODUCTION_DEFAULT);
+    TOGGLES.forEach(t => { state[t] = false; }); q.value = ''; apply();
+  });
+  apply();
+})();
+</script>
+{% endblock %}

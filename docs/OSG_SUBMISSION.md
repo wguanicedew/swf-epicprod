@@ -6,13 +6,16 @@ pool they run in, the container layering that results, and the levers
 that are under production operations control. Each section carries the
 date its facts were read; the current state comes first.
 
-## Current state (26 October 2026)
+## Current state (8 December 2026)
 
 `BNL_OSG_PanDA_1` runs only the native (direct) pilot, in production since
-2026-10-23 10:38 ET; no trial is outstanding. On 2026-10-26 every one of
-the queue's 489 running pilots executed
-`/var/data/atlpan/harvester_common/native-local-schedconfig-20261025T151524Z/epic-native-pilot.sh`
-from the live template `submit_pilot2_pull_bnl_osg.sdf`. The pilot runs
+2026-10-23 10:38 ET. Since 2026-12-08 08:23:45 ET the live template
+`submit_pilot2_pull_bnl_osg.sdf` names the runtime
+`/var/data/atlpan/harvester_common/native-osg-epic5-5524b19`, whose pilot is
+built from epic5 as GREX's and JLab's are (The direct pilot from the epic5
+build, below). From 2026-10-25 it named
+`native-local-schedconfig-20261025T151524Z`, which all 489 pilots running on
+2026-10-26 executed. The pilot runs
 directly in the task's `eic_xl` image (`+SingularityImage`, nesting off);
 there is no ALRB and no nested container. The sections dated 2026-09-01
 below (the submit description, the pool as advertised, the container
@@ -94,6 +97,52 @@ to be observed. Existing workers were not edited. Separately, the 22:54
 heartbeat scan failed old jobs 6096697 and 6097019, and JEDI generated
 replacement attempts 6111344 and 6111345 for task 41333 at 22:55 UTC.
 That verifies the existing timeout backstop, not the new eviction path.
+
+## 8 December 2026: the direct pilot from the epic5 build
+
+At **13:23:45 UTC (08:23:45 ET)** the live template was retargeted from
+`native-local-schedconfig-20261025T151524Z` to
+`/var/data/atlpan/harvester_common/native-osg-epic5-5524b19`, so that the OSG
+pilots carry the fixes GREX and JLab run. Pilots submitted before the change
+finish on the previous runtime.
+
+The runtime's archive, `pilot3-native.tar.gz` (SHA-256
+`5f5eb1d6d8f5f2e4b3983a9044df82ab58b5ea6e5570a14bf2b3e2270e07ec2f`), is built
+by `pilot/native-canary/build.py --production` from
+`canary/pilot3-3.14.3.3-epic5.tar.gz` (`43a5c438…`), the baseline GREX and JLab
+use, with the build patches of swf-epicprod commit `5524b19`. The epic5 changes
+and the patches (among them the Rucio upload protocol choice, the memory
+monitor's payload pid search and the credential-link binds) are listed in
+distcomp-services `pilot/CHANGES.md`. The pilot heartbeat stays at its default
+of 1,800 seconds; the 300 seconds JLab's runtime sets for disk-headroom reports
+would multiply the server's heartbeat load sixfold at OSG's pilot counts.
+
+The launcher, `epic-native-pilot.sh`, is the one GREX and JLab run. Its
+changes since the previous OSG runtime take effect only under options the OSG
+template does not set: batch launch, per-job image dispatch, a node-local
+unpack directory and an Event Service channel. The CA bundle, Rucio
+configuration, queue data, deadline and username helpers and runtime policy are
+byte-identical to the previous runtime's. The template's other lines are
+unchanged.
+
+`scripts/retarget-native-grex.py --site osg` made the edit: it substitutes the
+runtime directory and the `+EpicprodNative` tag (`osg-epic5-5524b19`), checks
+the template's SHA-256 against the reviewed one so that a concurrent node-guard
+rewrite cannot be overwritten, keeps a dated backup beside the template,
+`submit_pilot2_pull_bnl_osg.sdf.before-epic5-5524b19-20261208T132345Z`, and
+installs atomically. Harvester reads the template at each submission; no
+restart was needed.
+
+Verification: trial task 42412
+(`group.EIC.26.07.3.epic_craterlake.p6511.e35.s11.r11.trial`), job 7024159,
+ran on pilot `56546.0`, which carries the new tag, at UConn
+(`nod43.phys.uconn.edu`) from 08:31 to 08:49 ET. It simulated and
+reconstructed its 20 events, registered both outputs under `/TEST/trial/`,
+uploaded its log to `EIC-XRD-LOG`, and ended with every error code zero.
+
+Rollback: retarget to `native-local-schedconfig-20261025T151524Z`, which stays
+in place with its tag `local-schedconfig-20261025T151524Z`, or restore the
+backup template. Either changes future submissions only.
 
 ## 23 October 2026: direct pilot in OSG production
 
@@ -376,17 +425,28 @@ slots. A default `condor_status` or matchmaking analysis covers only the
 primary pool; use `-pool cm-1.ospool.osg-htc.org` to inspect OSPool as well.
 Do not infer a site's disappearance from its absence in the JLab listing. The slot classads name what provisions
 it: the OSG production factories (`GLIDEIN_Factory` NRP-Prod and
-Tiger-Prod) serving the JLab VO frontend (`GLIDECLIENT_Name`
-`JLabVO-1_0.clas12` and `JLabVO-1_0.gluex`), through entries created
-for the CLAS12 and GlueX experiments (`CLAS12_T3_UK_ScotGrid_GLA`,
-`CLAS12_T1_IT_CNAF_*`, `CMSHTPC_T2_US_MIT`, `OSG_US_UConn_gluskap`,
-`Glow_US_Syracuse`, `OSG_US_JLAB_ce-2`, `CMSHTPC_T2_US_UCSD`,
-`CMSHTPC_T2_FR_GRIF_LLR`). Those JLab ads have no EIC frontend group or EIC entry: ePIC pilots
-run as passengers in the pool the JLab VO frontend requests for CLAS12
-and GlueX. This describes the primary pool, not the additional OSPool
-capacity reached through flocking. No glideinWMS component runs on the BNL hosts; the frontend is
-the JLab VO's, hosted with OSG, and its configuration is reachable only
-through JLab's OSG contacts.
+Tiger-Prod) serving the JLab VO frontend, whose groups
+`JLabVO-1_0.clas12`, `JLabVO-1_0.gluex` and `JLabVO-1_0.eic` (each with
+an `-itb` twin) request glideins for the CLAS12, GlueX and EIC
+experiments. Each group's glideins start only jobs whose `ProjectName`
+matches the group: `clas12` for CLAS12, `eic` or `epic` (either case)
+for EIC (the glideins' `START` expressions, 8 December 2026). The OSG
+queue's pilots carry `+ProjectName="EIC"`, so in the JLab pool they run
+only on EIC-group glideins. The EIC group counts this schedd's idle
+pilots as its demand (`GlideClientMonitorJobsIdle` in the group's
+`glideresource` ads) and requests glideins at GREX, CNAF,
+ComputeCanada-Fir, BNL and JLab-FARM-CE (entry `OSG_US_JLAB_ce-2-EIC`).
+The CLAS12 group requests glideins at CNAF, ComputeCanada-Fir, GRIF,
+GRIF_LLR, ISI, JLab-FARM-CE, MIT, SGridGLA, SU-ITS and UConn; on
+8 December 2026 its glideins held 7,354 of the pool's slots and the
+EIC group's 10. The queue reaches SU-ITS and every other OSPool site
+through flocking, under OSPool fair share. Before PanDA, production
+was submitted from JLab's access point `osg-eic.jlab.org` with
+`ProjectName` `ePIC`: 8.0 million core-hours from June 2025 to June
+2026 in OSG accounting, 33% at SU-ITS, 22% at JLab, 9% at
+ComputeCanada-Fir and 5% at INFN-T1. No glideinWMS component runs on
+the BNL hosts; the frontend is the JLab VO's, hosted with OSG, and its
+configuration is reachable only through JLab's OSG contacts.
 
 ### Pull mode on the OSG queues
 
@@ -766,25 +826,25 @@ we want to run ahead of the production default — and where the
 `pilot3-3.14.1.31.tar.gz` and `pilot3-3.14.2.2.tar.gz` as of
 2026-09-09, the symlink on the latter.
 
-Publication is ours to perform, on the SDCC write hosts
-`cvmfswrite06` and `cvmfswrite07` (the SDCC stratum-zero page,
+Publication is ours to perform, on the SCDF write hosts
+`cvmfswrite06` and `cvmfswrite07` (the SCDF stratum-zero page,
 <https://docs.sdcc.bnl.gov/services/cvmfs/stratum-zero/>). There the
 repository is a writable NFS mount of the stratum-zero staging area
 (`cvmfsnfs01:/cvmfst0/eic.opensciencegrid.org`, 15 TB), and the canary
-directory is owned `wenauseic:eic`; SDCC enabled the account on both
+directory is owned `wenauseic:eic`; SCDF enabled the account on both
 write hosts on 2026-09-04 at our request. The rest of `panda/` is the
 PanDA team's, owner `xzhao`, and we do not write there.
 
 **Reaching the write host.** Every route was tried on 2026-09-09 and
-exactly one works: ssh from pandaserver02 *through an SDCC gateway*
+exactly one works: ssh from pandaserver02 *through an SCDF gateway*
 (`ssh01.sdcc.bnl.gov` or `ssh04.sdcc.bnl.gov`), authenticating with the
-ssh key SDCC holds for the account in LDAP, the one that logs in to the
+ssh key SCDF holds for the account in LDAP, the one that logs in to the
 gateways, presented from the ssh agent that a live gateway login
 forwards to pandaserver02. The write hosts accept that key only when
 the connection arrives from a gateway; the same key offered directly
 from pandaserver02 is refused. Not routes: a key in
 `~/.ssh/authorized_keys` (the write hosts do not read it), a Kerberos
-ticket (the gateway login is by key and issues none), the SDCC key
+ticket (the gateway login is by key and issues none), the SCDF key
 portal (needs a second factor the account does not have). The
 configuration that encodes the route, in `~/.ssh/config` on
 pandaserver02:
@@ -833,6 +893,18 @@ plus pilot3 PR 220 (NODE_EVENT_DISPATCHER.md): flag at 19:48 ET, the
 flag gone within 5 minutes, revision 9739 visible on this host 8
 minutes after the flag with the file, the symlink and the checksum as
 written.
+
+**A cleared flag is not a publication.** SCDF's stratum-zero publishes
+the repository and OSG re-publishes it as `eic.opensciencegrid.org`,
+which the stratum-ones serve. The flag clears when SCDF publishes; only
+a new revision on this host's mount shows the content reached the
+servers. From 01:26 ET on 2026-12-07 the repository stayed at revision
+9923 while the flag was cleared three times (2026-12-08, 08:17, 08:52
+and 11:05 ET): publication at SCDF was working and OSG's re-publication
+had failed (SCDF, relayed by Xin Zhao on epic-prod-ops, 2026-12-08).
+After OSG's fix, revision 9933 carried the staged content to the BNL
+and FNAL stratum-ones by 14:29 ET. Such a stall is reported on
+epic-prod-ops for SCDF and OSG to trace.
 
 **What consumes it.** A queue takes the canary pilot only through the
 mechanisms above, a CRIC `pilot_url` on the queue or a `--piloturl`

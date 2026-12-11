@@ -710,8 +710,13 @@ def window_activity(campaign, window_start, window_end):
 
 
 def resource_usage(campaign, window_start, window_end):
-    """Campaign-attributed finished-job resource use in the exact window."""
+    """Campaign-attributed finished-job resource use in the exact window.
+    An Event Service job's used core-hours are its allocation times the
+    harness's measured saved-processing share (swf-monitor
+    COMPUTE_EFFICIENCY.md, Event Service jobs); one not yet measured keeps
+    PanDA's CPU time and is counted in es_unmeasured."""
     from django.db import connections
+    from monitor_app.compute_efficiency import ES_CONSUMERS, stored_es_fractions
     from monitor_app.panda.constants import PANDA_SCHEMA
 
     try:
@@ -732,20 +737,28 @@ def resource_usage(campaign, window_start, window_end):
                 'by_site': [],
             })
         marks = ','.join(['%s'] * len(task_ids))
+        # An Event Service job's PanDA CPU time is the pilot's own process,
+        # not its slots': those jobs leave the database as (pandaid,
+        # allocated hours, PanDA CPU hours) for the measured correction below.
+        es = f'COALESCE("eventservice", 0) IN ({",".join(map(str, ES_CONSUMERS))})'
+        alloc = ('EXTRACT(EPOCH FROM ("endtime" - "starttime"))'
+                 ' * COALESCE("actualcorecount", "corecount", 1)')
         sql = f'''
             SELECT "computingsite",
                    COUNT(*),
+                   COALESCE(SUM({alloc}), 0) / 3600.0,
+                   COALESCE(SUM("cpuconsumptiontime") FILTER (WHERE NOT {es}), 0) / 3600.0,
                    COALESCE(SUM(
                        EXTRACT(EPOCH FROM ("endtime" - "starttime"))
-                       * COALESCE("actualcorecount", "corecount", 1)
                    ), 0) / 3600.0,
-                   COALESCE(SUM("cpuconsumptiontime"), 0) / 3600.0,
-                   COALESCE(SUM(
-                       EXTRACT(EPOCH FROM ("endtime" - "starttime"))
-                   ), 0) / 3600.0
+                   ARRAY_AGG(ARRAY[
+                       "pandaid"::float8, ({alloc})::float8 / 3600.0,
+                       COALESCE("cpuconsumptiontime", 0)::float8 / 3600.0
+                   ]) FILTER (WHERE {es})
             FROM (
                 SELECT "computingsite", "cpuconsumptiontime",
-                       "actualcorecount", "corecount", "starttime", "endtime"
+                       "actualcorecount", "corecount", "starttime", "endtime",
+                       "pandaid", "eventservice"
                 FROM "{PANDA_SCHEMA}"."jobsactive4"
                 WHERE "jeditaskid" IN ({marks})
                   AND "modificationtime" >= %s
@@ -754,7 +767,8 @@ def resource_usage(campaign, window_start, window_end):
                   AND "starttime" IS NOT NULL AND "endtime" IS NOT NULL
                 UNION ALL
                 SELECT "computingsite", "cpuconsumptiontime",
-                       "actualcorecount", "corecount", "starttime", "endtime"
+                       "actualcorecount", "corecount", "starttime", "endtime",
+                       "pandaid", "eventservice"
                 FROM "{PANDA_SCHEMA}"."jobsarchived4"
                 WHERE "jeditaskid" IN ({marks})
                   AND "modificationtime" >= %s
@@ -772,6 +786,7 @@ def resource_usage(campaign, window_start, window_end):
         with connections['panda'].cursor() as cursor:
             cursor.execute(sql, params)
             rows = cursor.fetchall()
+        measured = stored_es_fractions() if any(row[5] for row in rows) else {}
     except Exception as e:
         return _block('resource_usage', window_start, window_end,
                       _unavailable(f'PanDA resource query failed: {e}'))
@@ -783,9 +798,18 @@ def resource_usage(campaign, window_start, window_end):
         'used_core_hours': 0.0,
         'wall_hours': 0.0,
     }
-    for site, jobs, allocated, used, wall in rows:
+    es_jobs = es_unmeasured = 0
+    for site, jobs, allocated, used, wall, es_rows in rows:
         allocated = float(allocated or 0)
         used = float(used or 0)
+        for pandaid, hours, cpu_hours in es_rows or []:
+            es_jobs += 1
+            share = measured.get(int(pandaid))
+            if share is None:
+                es_unmeasured += 1
+                used += cpu_hours
+            else:
+                used += hours * share
         entry = {
             'site': site or 'unknown',
             'job_count': int(jobs or 0),
@@ -812,7 +836,11 @@ def resource_usage(campaign, window_start, window_end):
         'task_population': len(task_ids),
         'measurement': (
             'finished jobs modified in the reporting window; allocated core '
-            'hours are reserved cores times wall time; used core hours are CPU time'),
+            'hours are reserved cores times wall time; used core hours are CPU time, '
+            'and for an Event Service job its allocation times the measured '
+            'share of its cores processing events whose output was saved'),
+        'es_jobs': es_jobs,
+        'es_unmeasured': es_unmeasured,
         'totals': totals,
         'by_site': by_site,
     })

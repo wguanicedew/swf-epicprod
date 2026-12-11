@@ -35,7 +35,8 @@ SPACING_S = 60
 MAX_WRITES = 1500
 UNIT_FIELDS = ('unit_id', 'slot', 'status', 'started_at', 'ended_at', 'wall_s',
                'simulation', 'reconstruction', 'phases', 'timing_error',
-               'events', 'events_reconstructed', 'close', 'message', 'unit_path', 'post_reco')
+               'events', 'events_reconstructed', 'close', 'message', 'unit_path', 'post_reco',
+               'failed_stage', 'first_failure', 'repeated_failure', 'fatal', 'second_run', 'input_lfn')
 
 
 def trim_unit(record):

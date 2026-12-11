@@ -98,7 +98,7 @@ same interim convention that already holds `input_dataset_dids` and the
 
 - `input_source_location` (property; `Dataset.source_location`, i.e.
   `Dataset.metadata['source']['location']`, `csv_file` fallback) — the requested
-  `/volatile/eic/EPIC/EVGEN/<suffix>` path the request filter fields are extracted
+  `/cache/eic/EPIC/EVGEN/<suffix>` path (or its former `/volatile/eic/EPIC/` form) the request filter fields are extracted
   from for the match.
 - `campaign` → `Campaign` (FK) — selects the Rucio snapshot to match against.
 - `dataset` → `Dataset` (FK) — the PCS *output* dataset. Its `did` is the
@@ -162,6 +162,24 @@ writers each finish with `consolidate_output_ownership`
 (idempotent; `scripts/migrate_output_ownership.py` ran the same
 consolidation once across all campaigns), so ownership re-settles on
 every nightly pass.
+
+A production sample (`pcs.production_samples.compose`: the event-service
+validation runs and the site feeders' samples) writes under its own
+discriminator, `<STAGE>/<version>/<config>/<sample>/[tryN/]...`, and owns
+every dataset under that prefix, each try included
+(`services.production_sample_owners`). The owner is the task whose
+`production_sample_prefix` puts its outputs there; a trial of a sample
+writes under its own trial root and owns nothing under the prefix. A
+sample marked as a test (`scripts/mark-test-sample.py`) is out of the
+campaign while its datasets stay in the campaign's Rucio listing: it
+remains their owner, so they go to no task of the plan and are not
+listed as unmatched output. The sample's prefix ranks after the
+submission record (`precreated_output_owners`) and ahead of a row
+registered at the location, and its datasets are left out of the filter
+match: their path carries the sample's own physics, so the filters
+would hand each of them to every task of the same species and energy,
+whatever its angle, and the reconcile would register the ones nobody
+owned as past output.
 
 The past-campaign ingest itself is clockwork: a `catalog_sync` chain step
 (`epic-prod-past-import.py`) pulls the eic/epic-prod bookkeeping clone —

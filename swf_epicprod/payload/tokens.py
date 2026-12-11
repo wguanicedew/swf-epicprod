@@ -11,7 +11,9 @@ patched-client: python tokens.py patched-client --dir DIR
          unpacked under DIR, when the image's client needs it; exit 4 when
          the image's own client uploads with tokens.
 Exit 3 when the job has neither a PanDA token nor the pilot's proxy to sign
-in to the PanDA server with (the caller keeps the JLab X.509 proxy).
+in to the PanDA server with (the caller keeps the JLab X.509 proxy); exit 5
+when the PanDA server answered and gave no token (it mints storage tokens
+through CILogon, which refused them on 2026-12-04); 1 on any other failure.
 """
 
 import argparse
@@ -29,6 +31,7 @@ PANDA_URL = os.environ.get('EPICPROD_PANDA_URL', 'https://pandaserver01.sdcc.bnl
 RUCIO_CLIENT = os.environ.get('EPICPROD_RUCIO_TOKEN_CLIENT', 'rucio')
 STORAGE_CLIENT = os.environ.get('EPICPROD_STORAGE_TOKEN_CLIENT', 'storage')
 NO_PANDA_TOKEN = 3
+TOKEN_REFUSED = 5
 IMAGE_CLIENT_UPLOADS_WITH_TOKENS = 4
 
 # The July images carry the Rucio client 40.2.0 without the token upload
@@ -43,6 +46,10 @@ RUCIO_CLIENT_VERSION = '40.2.0'
 
 class NoPandaToken(Exception):
     pass
+
+
+class TokenRefused(RuntimeError):
+    """The PanDA server answered and gave no token."""
 
 
 def panda_auth():
@@ -97,11 +104,11 @@ def panda_token(client_name, audience=None, scope=None, timeout=60):
     reply.raise_for_status()
     body = reply.json()
     if not body.get('success'):
-        raise RuntimeError(f"PanDA refused a {client_name} token: {body.get('message')}")
+        raise TokenRefused(f"PanDA refused a {client_name} token: {body.get('message')}")
     data = body.get('data')
     value = data.get('user_proxy') if isinstance(data, dict) else data
     if not value:
-        raise RuntimeError(f'PanDA returned no {client_name} token')
+        raise TokenRefused(f'PanDA returned no {client_name} token')
     return value.strip()
 
 
@@ -114,10 +121,11 @@ def scope_path(path, base_path=''):
     return path
 
 
-def storage_token(door, path, base_path='', verbs=('storage.create',)):
+def storage_token(door, path, base_path='', verbs=('storage.create',), timeout=60):
     audience = urlparse(door).hostname
     sp = scope_path(path, base_path)
-    return panda_token(STORAGE_CLIENT, audience=audience, scope=' '.join(f'{v}:{sp}' for v in verbs))
+    return panda_token(STORAGE_CLIENT, audience=audience, scope=' '.join(f'{v}:{sp}' for v in verbs),
+                       timeout=timeout)
 
 
 def xrd_env(token):
@@ -234,6 +242,9 @@ def main():
     except NoPandaToken as exc:
         print(f'tokens: {exc}', file=sys.stderr)
         sys.exit(NO_PANDA_TOKEN)
+    except TokenRefused as exc:
+        print(f'tokens: {exc}', file=sys.stderr)
+        sys.exit(TOKEN_REFUSED)
     except Exception as exc:  # noqa: BLE001
         print(f'tokens: {exc}', file=sys.stderr)
         sys.exit(1)

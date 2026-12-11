@@ -29,7 +29,7 @@ exists (PCS_DATASET_REQUEST_WORKFLOW.md). The queue is every PCS ProdTask
 in `ready`, together with the submissions people have queued for the
 front (Placement, below); the pages call it the ready buffer.
 
-Campaign assembly fills it. For 26.09 the campaign specification can be
+Campaign assembly fills it. For 26.12 the campaign specification can be
 assembled as completely as the record allows — configurations, inputs,
 event targets, priorities — with AI-generated system recommendations
 ("draft this task", "draft this task set") presented through the
@@ -58,7 +58,7 @@ worklist; it has not yet run for real.**
 The campaign plan page is the assembly surface: a future-lifecycle
 campaign's plan view is the proposal build. The row spine for a future
 campaign is not edition heads — none exist before the software is
-defined — but the physics configurations themselves: for 26.09, every
+defined — but the physics configurations themselves: for 26.12, every
 PC of the previous campaign. Each row carries a plan-membership
 record — (PC, campaign, disposition, target events, priority,
 provenance) — and the membership records are the plan. Software
@@ -786,7 +786,7 @@ by the nightly EVGEN sweep, and a current payload-canary verdict for a
 new or changed configuration, indexed by configuration when the
 dispatcher's gate is built; readiness reads both. The commissioning
 relaxation that lets a draft submit (COMMISSIONING_RELAXATIONS.md,
-item 4) is retired once 26.09 intake has exercised the draft → ready
+item 4) is retired once 26.12 intake has exercised the draft → ready
 path in volume.
 
 Credentials: the loop runs under the operator credential exactly as
@@ -1065,6 +1065,60 @@ and 41052 never trip. The evidence records the observed failed count as
 `window_failed` and the configured threshold separately as
 `window_failed_threshold`.
 
+**CILogon holds** (2026-12-04). A pause by either rule whose failures behind
+the trip are at least 80 percent storage-token refusals (the 80 percent is the
+session's threshold) is recorded as a CILogon hold: `hold: cilogon` and the
+`token_refused` count in the evidence, and a reason that begins "CILogon
+hold, storage token refused". For the first rule the share is read over the
+latest attempts. Torre Wenaus, 2026-12-04: "job kills register properly that
+cilogon killed thjem. tasks register that they are pausing because cilogon
+killed their jobs. Brain registers that CIlogon has jhust started working
+agaiun so all these cilogon holds can continue." That day CILogon refused
+tokens from 09:30 to 10:20 and from 14:20 to 14:58 ET, the guard paused the
+tasks 8 to 38 minutes in, and operators resumed them by hand.
+
+A storage-token refusal is one rule for the guard and the watch
+(`cilogon_watch.token_refused`): payload exit 90 or 91
+([EPICPROD_PAYLOAD.md](EPICPROD_PAYLOAD.md) item 30), or exit 78 with the
+pilot's diagnostic naming the token, "Failed to obtain token" or the PanDA
+server's token service unavailable (503 on `/creds/get_access_token`). Exit
+78 is how payloads before 0.25.47 end on the refusal: on 2026-12-05 from
+07:05 ET, 1,297 failures of 42334 at OSG and 42321 at JLab were of that
+form, and the guard paused both as ordinary failures.
+
+The **CILogon watch** (`swf_epicprod/cilogon_watch.py`) releases them. Each
+front cycle it asks the PanDA server, with the robot proxy, for a storage
+token at every door that takes them (`jlab_auth.TOKEN_DOORS`: BNL's stash,
+JLab, Lancaster), each under `<root>/.cilogon-watch/<time>`, a path of its
+own so that neither the robot's cache nor the server's answers it (the
+root is the door's scope path, `/epic` at Lancaster, `/eic/EPIC`
+elsewhere), and counts the jobs on the regulated queues that ended since
+its last check refused a storage token, and the nodes they ran on. CILogon
+can issue one door's token and refuse another's: on 2026-12-05 the stash's
+was issued at every check while jobs were refused Lancaster's and JLab's.
+CILogon is judged broken on what a cycle sees across production, never on
+one refusal: at least 50 refused jobs on at least 10 nodes, or one door
+refusing the watch's token (a refusal or a 503 from the server's token
+service) two cycles running. A cycle is clean when every door's token is
+issued and fewer than 5 jobs were refused; an unanswered request breaks the
+run of clean cycles. A broken cycle makes the state `down`, and two clean
+cycles in a row make it `up`. From 2026-11-29 to 2026-12-06 every cycle of
+the five outages but their brief lulls saw 62 to 1,189 refused jobs on
+hundreds of nodes, and outside them a cycle saw at most one; replayed over
+those days, each outage is judged broken in its first cycle and restored
+after it ends (thresholds approved by Torre Wenaus on Poke, 2026-12-06).
+The state is the cached product `cilogon_state`, with each door's outcome;
+a change of state is posted to epicprod-live (`cilogon_state`), naming what
+broke it. From the second clean
+cycle on, in the front's active mode, the watch resumes each task held for
+CILogon: its latest verified pause carries `hold: cilogon`, no operation on
+the task was requested after it, and the task is still paused in PanDA. The
+resume goes through the operations agent with source
+`front_cilogon_release` and the reason "CILogon issues tokens again", and is
+recorded as `cilogon_release`. A task paused for any other reason, or
+touched by anyone since its hold, is left alone. In shadow the cycle record
+lists what it would resume.
+
 ### Breaker scopes
 
 Drains have three shapes, so the breaker has three scopes:
@@ -1293,7 +1347,7 @@ pressure front can reach.
 
 ## Sequencing
 
-1. 26.09 assembly on PCS intake: required event counts and priorities;
+1. 26.12 assembly on PCS intake: required event counts and priorities;
    targets set at assembly; system-recommended task drafts approved
    through the proposal surface; priority→taskPriority mapping.
 2. EVGEN registration run over the coverage worklist; inputs registered

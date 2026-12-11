@@ -78,6 +78,16 @@ served the site wrapper's pilot log and task output in September, are not
 published for the test queue's direct-pilot workers; `panda_study_job` lists the
 harvester's log locations whether or not they are served.
 
+The private worker directories are read through the NERSC API
+(`swf_epicprod/nersc_iri.py`) by production operations' account, which the
+launcher grants access with ACLs: read on the job's work tree, with a default
+ACL for what the job writes later, and on the batch, worker and queue
+directories above it, so the queue's workers and jobs can be listed;
+traverse only on the harvester account's directories above the queue's. The
+pilot works on the node, and its logs there reach the worker directory as
+copies appended once a minute (The launcher and the direct pilot, Logs in the
+worker directory).
+
 ## CVMFS on the nodes
 
 The canary fingerprint, taken on every probe landing, reports
@@ -207,18 +217,49 @@ back to another pilot.
   record states the slot it took. A record that cannot be used is stated and
   the node starts at once: the stagger relieves pressure and never stops a
   launch.
+- **The pilot works on the node.** The speed of `/pscratch` varies, and every
+  step of a job that creates, lists or removes files there waits on it. From
+  3 December 2026 file creation slowed until unpacking the pilot's
+  certificates and code, about 1,700 small files, took 13 to 44 minutes, and
+  pilots first asked for work 23 to 115 minutes after starting (finding
+  9058660); on 4 December the pilot's removal of its job directory held a
+  node for eight minutes (worker 22858). The launcher therefore makes a
+  directory in the node's `/tmp`, which is memory on Perlmutter, and runs the
+  pilot there: the runtime and Event Service channel it stages, the pilot's
+  job directory with the payload's sandbox and logs, the job's log archive
+  and the pilot's cleanup are file operations in memory. A second directory
+  there (`EPICPROD_NATIVE_UNPACK_DIR`) takes the pilot's certificates and code,
+  linked into the first under their usual names. The pilot's checks of its
+  directory, its size against `maxwdir` and the free space beside it (more
+  than 1 GB while a job runs), then read the node's `/tmp`, which the payload's
+  work tree shares (EPICPROD_PAYLOAD.md, Resident Event Service units). The
+  launcher removes both directories when it ends. Without a node directory the
+  pilot works in the worker directory.
+- **Logs in the worker directory.** The worker directory on `/pscratch` keeps
+  the launch record and the pool sample, and a copy of the logs written on the
+  node at the same paths, where they are read while the job runs (Worker
+  records) and after it, until Harvester's sweeper removes the worker
+  directory, about a day after the worker ends; nothing of the job is left
+  on `/pscratch` past that. One process of the launcher makes the copies once
+  a minute: it walks the node directory and appends to each log's copy the
+  bytes written since its last pass, from its own record of what it has
+  copied, so it lists and reads nothing on `/pscratch` and nothing waits for
+  it; a slow `/pscratch` delays the copies only. Its last pass follows the
+  pilot's exit, and the launch record states the files and bytes copied and
+  its longest pass. Files whose names suggest a credential are not copied.
 - **Admission.** Image admission reads the same public launcher URL through
   the cached product `perlmutter_pilot_runtime` (five-minute refresh,
   fifteen-minute maximum evidence age) and derives the exact image and pinned
   runtime hashes from it; missing, unreadable, ambiguous or stale evidence
-  refuses submission. The product refreshes only while something long-lived
-  reads it: before a submission after a quiet interval, it is refreshed
-  (`perlmutter_pilots.capability(refresh=True)`, the page's Update).
+  refuses submission. A stale product read rebuilds behind the read, so the
+  submission's admission check takes the reading afresh
+  (`queues.require_image(..., refresh=True)`), as the feeder does before it
+  submits and the page's Update does.
 
 ### The batch pilot
 
-The runtime is `native-runtime-perlmutter-es-batch-6d241be` (18 November), pilot archive
-`6643a07455fc667e99ba85b7dab788f4a74a61e46e00cd2703f318c4b85ec1c3`, built
+The runtime is `native-runtime-perlmutter-es-batch-dcefc42` (8 December), pilot archive
+`7a0785c0afe4a894498fba77bdd529f549af6fc02d4850a0ad9edc87f93eb9e5`, built
 from the approved native archive `9532f30b` by
 `scripts/build-native-es-batch.py`, staged by `scripts/stage-native-runtime.py`
 from committed helpers and frozen assets (`--tarball` packs it), and published by
@@ -307,10 +348,28 @@ behaviour lives in `pilot/native-canary/es_batch.py`, gated by
   call, and tells the payload through `EPICPROD_SWITCH_ES_FAILED_UNIT` that it
   takes a failed unit as one message (payload 0.25.32). A failed report is
   bookkeeping only: the server releases a failed range to the next job with
-  the job's other unfinished ranges. A payload message the pilot cannot handle
+  the job's other unfinished ranges. A unit the payload reports fatal has its
+  ranges sent with status `fatal`, which the server never dispatches again
+  (EPICPROD_PAYLOAD.md, Event Service ranges that fail every time); the
+  production shapes set the payload's switch for it (`fatal_ranges`) from
+  4 December 2026. A payload message the pilot cannot handle
   is logged and its ranges left to the server; it no longer stops the ES
   process. The close-out recovers a node whose feed starves for any other
   reason (NODE_EVENT_DISPATCHER.md, Preemption).
+- **The payload's end.** The ES process answers "No more events" when the job
+  has no ranges left, and then waited 30 minutes for the payload (the pilot's
+  `waiting_time`) before stopping its message thread, while the harness's last
+  units and closes ran on to its deadline. Their reports were never read: in
+  task 42271 (2 December) the last one to three closes of each job that reached
+  its file's end registered at JLab uncredited, PanDA released their ranges, and
+  later jobs made 104,270 of their events a second time. The batch pilot waits
+  while the payload runs (`es_batch.no_more_events_wait`), bounded by the
+  harness's deadline and the pilot's stop ten minutes before the worker's end.
+  A job that runs to that deadline met the same end on 1 December: its last
+  closes, started inside the 600 s margin, ran past the pilot's stop and
+  registered 28,600 events that later jobs made again. The payload's close
+  budget (on from payload 0.25.45, EPICPROD_PAYLOAD.md, Event Service closes)
+  starts no close that cannot stand before the deadline.
 - **Inputs staged at the site.** An input already at the site at its catalog
   size, in a directory the launcher names (`EPICPROD_SITE_INPUT_DIRS`, the CFS
   staging on Perlmutter), is linked into the job's directory and marked
@@ -326,6 +385,25 @@ behaviour lives in `pilot/native-canary/es_batch.py`, gated by
   Log test 41454 (job 6268857, runtime bd83375) staged a 5.3 MB log; the
   Perlmutter feeder's tasks stage theirs from 27 October (`job_log` in the
   production ES definition, which needs the batch channel).
+  From runtime b42c479 (4 December 2026) the log is made in the node directory
+  the launcher names (`EPICPROD_NATIVE_UNPACK_DIR`): the pilot copies what the
+  log keeps from the work directory, each file read once and nothing written
+  or removed there, runs its cleanup and tar on the node, and copies the
+  archive into the work directory for the stage-out
+  (`es_batch.log_tree_on_node`); the launcher removes the node copy with the
+  pilot files. In the work directory on `/pscratch` those steps took up to 31
+  minutes, and the tar's timeout lost the log of all four Perlmutter jobs of
+  4 December before the change (pilot error 1376; job 6974093). In canary
+  42357 (job 6998430) the copy read 230 files in 203 s, the tar took 2 s on
+  13 MB, and the log was staged 3.6 minutes after the stage-out began. With
+  the work directory itself on the node (The pilot works on the node), the
+  copy reads memory.
+- **The job's work directory at cleanup.** From runtime dcefc42 (8 December
+  2026) the job cleanup moves the pilot out of the job's work directory before
+  removing it; a pilot left there by the ES executor otherwise failed in
+  `getcwd()` and stopped after its first job (NATIVE_PILOT_CANARY.md, A pilot
+  that stops after its first job; PanDAWMS/pilot3#236). It differs from runtime
+  b42c479 only in the pilot's `pilot/util/processes.py`.
 
 ## Event Service jobs on Perlmutter
 
@@ -489,7 +567,11 @@ site), before any placement.
 
 A PCS task over a registered EVGEN sample runs there through the Event Service
 with its EVGEN files as the job's input, the shape of the DIS runs 41241 and
-41262 (`swf_epicprod/evgen_es.py`):
+41262 (`swf_epicprod/evgen_es.py`). The task's EVGEN-stage record names a
+registered catalog dataset and holds its match, written by registered-sample
+intake or by setting the task's EVGEN input alike (EPICPROD_EVGEN_INPUTS.md,
+From a registered sample to a task, Setting a task's input;
+`evgen_es.registered_input`):
 
 - **Input.** The task's input is its registered sample's dataset in the
   catalog that holds it, JLab's Rucio today (`epic:/EVGEN/...`), limited to
@@ -547,7 +629,9 @@ starts (Torre Wenaus, 2026-10-28), so that no job pulls its file over the WAN:
 the feed places the task on the queue, so no other queue takes it, starts one
 copy of the files not yet there (`nersc_stage.ensure_staged`) and holds it,
 `input_staging`; a later cycle submits it once every file is there at its
-catalog size. The copy reads each file from the replica its catalog lists
+catalog size, read from one listing of the staging directory
+(`nersc_stage.missing`). A call per file, about 4 s each, held the front's
+cycle past its 240 s limit for a task of 50 files (2026-11-29). The copy reads each file from the replica its catalog lists
 (`nersc_stage.catalog_urls`, an available disk replica by the catalog's
 priority, never a fixed door) into
 `/global/cfs/cdirs/m3763/epicprod/esinput/<name's last component>`, checked
@@ -686,13 +770,24 @@ Two limits end a job without its pilot's final report:
 
 ## Payload canaries and probes
 
-The test queue runs the launcher, so a payload canary there (site-canary
-IMPLEMENTATION.md § Payload canaries: one manifest row of a
-standard-configuration task, the production payload, a verdict from its
-report) is the launcher's proof and the pool sample's carrier: every run
-leaves a sample of the machine as the worker found it, whatever the verdict.
-A payload canary on `NERSC_Perlmutter_epic_es` every twelve hours is the
-standing reading of the Perlmutter pool until production runs the launcher.
+`NERSC_Perlmutter_epic_es` runs a scheduled payload canary once a day (Torre
+Wenaus, 25 November 2026; site-canary IMPLEMENTATION.md § Payload canaries)
+as an Event Service job in the queue's production shape: 80,000 events of
+the feeder's gun sample
+`group.EIC.26.07.3.epic_craterlake.p1107.e37.s11.r11.3to50deg.pOP000011` on
+the whole node, about ten minutes over its 128 slots (Torre Wenaus,
+26 November 2026: "it was supposed to be 10min"), with production's
+switches, reconstruction pool and closes. The shape is the one
+the feeder submits (`production_es.feeder_shape`), so a change to production
+reaches the canary. It runs under the canary identity, one job and one
+attempt, its closes registered under `epic:/TEST/canary/<stamp>` with a
+seven-day lifetime, and a 30-minute harness deadline bounds the node it holds.
+Its verdict: the harness ended cleanly, no unit failed, every close is
+registered, and the closes hold every event offered, each credited by PanDA. The
+queue's production jobs run the launcher, and each leaves its launch record
+and pool sample. A launcher or payload change is tested with an Event Service
+task submitted by `scripts/submit-es-canary.py` (Submitting, watching and
+reading back).
 
 A landing probe on the production queue is a whole-node Slurm allocation
 running the site's wrapper: the harvester brings up a worker for it, and the

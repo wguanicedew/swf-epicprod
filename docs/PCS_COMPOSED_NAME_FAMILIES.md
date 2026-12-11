@@ -126,6 +126,16 @@ discriminators are machine-configuration strings.
 
 **Recommendation: sample** (the release/current/runtime token string).
 
+A standalone SYNRAD row takes no sample from the release, beam or
+coating: it has a physics tag of its own and the path reader names its
+generator release. A beam-gas row whose path names its generator, as a
+build (GETaLM, pythia8) or as a repository and its release
+(`EIC_ESR_Xsuite/dataprod_rel_1.0.1`), likewise takes it as its evgen
+tag and no sample from the source, mechanism, generator, beam, vacuum or
+machine runtime
+([PCS_BACKGROUND_TAG.md](PCS_BACKGROUND_TAG.md), Standalone background
+samples).
+
 ## Group 8 — Already-distinct tags colliding only with past.* rows
 
 The pythia q2 families and several others carry correct distinct tags;

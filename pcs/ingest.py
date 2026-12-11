@@ -35,6 +35,7 @@ import shlex as _shlex
 from django.db import transaction
 
 from .physics_match import (
+    K_TAG_PROCESSES,
     derive_physics, derive_background, derive_evgen, single_particle_angle,
 )
 from .physics_config import config_name, evgen_display as _evgen_display
@@ -384,7 +385,7 @@ def resolve_line(parsed, definitions=None, definitions_stamp=None,
         row['reason'] = f'no physics area recognized in {evgen_path}'
         return row
     row['physics'] = derived
-    is_background = derived.get('process') in ('BEAMGAS', 'SYNRAD')
+    is_background = derived.get('process') in K_TAG_PROCESSES
 
     background_label = ''
     if is_background:
@@ -585,7 +586,7 @@ def accept_line(raw, *, created_by, allow_near_miss=False):
     derived = row['physics']
     with transaction.atomic():
         background_tag = None
-        if derived.get('process') in ('BEAMGAS', 'SYNRAD'):
+        if derived.get('process') in K_TAG_PROCESSES:
             physics_tag = _no_signal_physics_tag()
             if row['background']:
                 background_tag, _ = find_or_create_background_tag(
@@ -726,7 +727,7 @@ def create_request_line(raw, *, created_by):
         row['refusal'] = f'campaign {row["campaign_name"]} is not defined'
         return row
     # The task carries the EVGEN path as its name, the CSV import's own
-    # form (the catalog path minus its volatile prefix).
+    # form (the catalog path minus its door prefix).
     task_name = row['evgen_path'] or f'ingest:{row["csv_path"]}'
     existing = pc_request_projection([edition]).get(edition.composed_name) or []
     if existing:

@@ -13,7 +13,7 @@ Run under the venv with the swf-monitor project on the path:
 
     cd <swf-monitor>/src && source <venv>/bin/activate && source ~/.env
     python <swf-epicprod>/scripts/propose-campaign-plan.py \\
-        --source 26.07 --target 26.09 [--apply] [--created-by <user>]
+        --source 26.07 --target 26.12 [--apply] [--created-by <user>]
 """
 
 import argparse
@@ -32,7 +32,7 @@ from pcs.assembly import build_assembly_items, propose_campaign_assembly  # noqa
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('--source', default='26.07')
-    parser.add_argument('--target', default='26.09')
+    parser.add_argument('--target', default='26.12')
     parser.add_argument('--apply', action='store_true')
     parser.add_argument('--created-by', default='campaign-assembly')
     parser.add_argument('--show', type=int, default=6,

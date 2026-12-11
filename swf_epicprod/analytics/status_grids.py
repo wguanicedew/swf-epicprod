@@ -27,9 +27,11 @@ ranges that no sample or configuration names is left empty.
 import logging
 import re
 
+from swf_epicprod.door_paths import split_door_prefix
+
 logger = logging.getLogger(__name__)
 
-PRODUCT_KEY = 'status_grids:v3:{campaign}'
+PRODUCT_KEY = 'status_grids:v4:{campaign}'
 PRODUCT_TTL_SECONDS = 3600
 
 # A beam token: electron x hadron energy, e.g. 10x100, 18x137.5.
@@ -52,30 +54,56 @@ ANGLE_RE = re.compile(r'^([\d.]+)to([\d.]+)deg$')
 ENERGY_MEV = {'keV': 1e-3, 'MeV': 1.0, 'GeV': 1e3, 'TeV': 1e6}
 # The axes of a grid: rows, then columns.
 AXES = {'beam': ('Beam (GeV)', 'Q² (GeV²)'), 'x': ('Species, beam (GeV)', 'Bjorken x'),
-        'single': ('Energy', 'Angle')}
+        'single': ('Energy', 'Angle'), 'variant': ('Variant, beam (GeV)', 'Q² (GeV²)')}
+# A generator-version segment (EpIC1.1.6-1.0, lAger3.7.0-1.1, 1.0.0): the
+# end of a family's stem. Sibling families under one stem
+# (DDVCS_ABCONV/EpIC1.1.6-1.0/edecay/hminus, .../mudecay/hplus) are one grid.
+VERSION_RE = re.compile(r'\d+\.\d+')
 # A retry segment of a produced output's path (/RECO/<v>/<config>/try2/...),
 # which names the same sample as the base path.
 TRY_RE = re.compile(r'^try\d+$')
 # Areas left out: background samples are mixing inputs, not production signal.
 SKIPPED_AREAS = ('BACKGROUNDS',)
-# Event-service samples, named by a site-letter discriminator after the gun
-# sample (3to50deg.gES1): the validation runs (gES, pES, gRS, gRU) and the
-# Google and Perlmutter feeders' samples (gOP, pOP). No production request
-# asks for them, so they are in no grid; their output path carries the
-# discriminator ahead of the physics area (/RECO/<v>/<config>/gOP000001/
-# SINGLE/...), which would otherwise read as a background chain.
-ES_VALIDATION_RE = re.compile(r'\.[gp][A-Z]{2}\d+$')
-DOOR_PREFIX = '/volatile/eic/EPIC'
+
+
+def is_production_sample(metadata):
+    """Whether an edition is a small whole production sample
+    (``pcs.production_samples.compose``): the event-service validation runs
+    and the site feeders' samples, named by a discriminator after the gun
+    sample (``3to50deg.gES1``, ``gOP000001``, ``cES000001``). No production
+    request asks for them, so they are in no grid; their output path carries
+    the discriminator ahead of the physics area
+    (``/RECO/<v>/<config>/cES000001/SINGLE/...``), which would otherwise
+    place a cell of its own. The discriminator is any short identifier, so
+    the sample is known by the record ``compose`` writes, not by its name."""
+    return bool((metadata or {}).get('production_sample'))
+
+
+def sample_name(metadata):
+    """The discriminator a production sample writes its outputs under
+    (``production_sample.sample``, ``cES000002``), or ''."""
+    return str(((metadata or {}).get('production_sample') or {}).get('sample') or '')
+
+
+def under_sample_prefix(path, samples):
+    """Whether an EVGEN path made from a produced output
+    (``/EVGEN/cES000002/try8/SINGLE/...``) leads with a production
+    sample's discriminator. Such a path is the sample's output whichever
+    task's record holds it: the Rucio match has attributed a sample's
+    unrecorded tries to tasks of the same species and energy, and through
+    them the path would place a grid of its own."""
+    tokens = [t for t in str(path or '').split('/') if t]
+    return len(tokens) > 1 and tokens[0] == 'EVGEN' and tokens[1] in samples
 
 
 def evgen_path(location):
     """``/EVGEN/<tail>`` from a DID (``epic:/EVGEN/...``), a door path
-    (``/volatile/eic/EPIC/EVGEN/...``) or a tail; '' when none."""
+    (``/cache/eic/EPIC/EVGEN/...`` or ``/volatile/eic/EPIC/EVGEN/...``)
+    or a tail; '' when none."""
     text = str(location or '').strip()
     if ':' in text and not text.startswith('/'):
         text = text.partition(':')[2]
-    if text.startswith(DOOR_PREFIX):
-        text = text[len(DOOR_PREFIX):]
+    text = split_door_prefix(text)[1]
     text = '/' + text.lstrip('/')
     if not text.startswith('/EVGEN/'):
         text = '/EVGEN' + text
@@ -242,19 +270,23 @@ def build_status_grids(campaign_name):
     completion = {r['pc']: r for r in ((entry or {}).get('pcs') or [])}
 
     # The campaign's configurations and an edition of each, for the link.
-    # An ES validation sample's configuration is left out, so its output
-    # places no cell and it is not counted as unplaced.
+    # A production sample's edition is left out, so its output places no
+    # cell and it is not counted as unplaced.
     edition_by_pc = {}
     name_by_version = {}
-    for label, name, sample, version in (Dataset.objects
-                                         .filter(campaign=campaign,
-                                                 physics_config__isnull=False)
-                                         .order_by('pk')
-                                         .values_list('physics_config__label', 'composed_name',
-                                                      'sample_name', 'detector_version')):
-        if not ES_VALIDATION_RE.search(sample or ''):
+    samples = set()
+    for label, name, metadata, version in (Dataset.objects
+                                           .filter(campaign=campaign,
+                                                   physics_config__isnull=False)
+                                           .order_by('pk')
+                                           .values_list('physics_config__label', 'composed_name',
+                                                        'metadata', 'detector_version')):
+        if is_production_sample(metadata):
+            samples.add(sample_name(metadata))
+        else:
             edition_by_pc.setdefault(label, name)
             name_by_version.setdefault((label, version), name)
+    samples.discard('')
 
     # The configurations behind each EVGEN path, three ways: an EVGEN-stage
     # record that matched the registered dataset; the produced output (the
@@ -281,10 +313,10 @@ def build_status_grids(campaign_name):
                for t in (ProdTask.objects
                          .filter(campaign=campaign, dataset__physics_config__isnull=False)
                          .select_related('dataset__physics_config'))
-               if not ES_VALIDATION_RE.search(t.dataset.sample_name or '')}
+               if not is_production_sample(t.dataset.metadata)}
     convention = evgen_convention_paths_cached() or {}
     for path, info in convention.items():
-        if path.startswith('/EVGEN/'):
+        if path.startswith('/EVGEN/') and not under_sample_prefix(path, samples):
             for task in info.get('tasks') or []:
                 if task in task_pc:
                     pcs_by_path.setdefault(evgen_path(path), set()).add(task_pc[task])
@@ -331,6 +363,8 @@ def build_status_grids(campaign_name):
     unplaced = [{'pc': pc, 'edition': edition_by_pc[pc]}
                 for pc in sorted(set(edition_by_pc) - placed)]
 
+    merge_variants(cells.values())
+
     # Families, each a grid over the beams and Q² ranges its samples name.
     families = {}
     for cell in cells.values():
@@ -343,7 +377,8 @@ def build_status_grids(campaign_name):
         rows = [{'beam': b or 'all',
                  'cells': [by_key.get((b, q)) for q in q2s]} for b in beams]
         axes = AXES['single' if area == SINGLE_AREA
-                    else 'x' if any(X_RANGE_RE.match(q or '') for q in q2s) else 'beam']
+                    else 'x' if any(X_RANGE_RE.match(q or '') for q in q2s)
+                    else 'variant' if any(c.get('variant') for c in members) else 'beam']
         grids.append({'area': area, 'family': family,
                       'row_axis': axes[0], 'column_axis': axes[1],
                       'columns': [{'token': q, 'label': column_label(q)} for q in q2s],
@@ -360,6 +395,52 @@ def build_status_grids(campaign_name):
         'completion_built_at': (product['built_at'].isoformat()
                                 if product.get('built_at') else None),
     }
+
+
+def family_stem(family):
+    """(stem, variant) of a family: the stem runs through its last
+    generator-version segment, the variant is the segments after it as a
+    list (``EXCLUSIVE/DDVCS_ABCONV/EpIC1.1.6-1.0``, ``['edecay', 'hminus']``).
+    A family with no version segment is its own stem. A background chain
+    (``, with background ...``) stays on the stem."""
+    name, sep, background = family.partition(', with background ')
+    tokens = name.split('/')
+    at = max((i for i, t in enumerate(tokens) if VERSION_RE.search(t)), default=None)
+    if at is None:
+        return family, []
+    return '/'.join(tokens[:at + 1]) + sep + background, tokens[at + 1:]
+
+
+def merge_variants(cells):
+    """Sibling families under one stem become one family, in place: the
+    family is the stem with the variant segments its members share, and
+    each cell's row is the segments that differ ahead of its beam
+    (``edecay/hminus 10x100``). The single-particle area keeps its own
+    families, an x-binned family is not merged with a Q² one, and a stem
+    with one family is left as it is."""
+    stems = {}
+    for cell in cells:
+        if cell['area'] == SINGLE_AREA:
+            continue
+        stem, variant = family_stem(cell['family'])
+        # an x-binned family (its species already in the row) stays apart
+        # from a Q² family of the same generator
+        binned = bool(X_RANGE_RE.match(cell['q2'] or ''))
+        stems.setdefault((cell['area'], stem, binned), []).append((cell, variant))
+    for (_, stem, _), members in stems.items():
+        if len({c['family'] for c, _ in members}) < 2:
+            continue
+        shared = []
+        for column in zip(*(v for _, v in members)):
+            if len(set(column)) > 1:
+                break
+            shared.append(column[0])
+        name, sep, background = stem.partition(', with background ')
+        family = '/'.join([name, *shared]) + sep + background
+        for cell, variant in members:
+            cell['family'] = family
+            cell['variant'] = '/'.join(variant[len(shared):])
+            cell['beam'] = f"{cell['variant']} {cell['beam']}".strip()
 
 
 def places(cells):
@@ -387,6 +468,30 @@ def _counts(cells):
     out['samples'] = len(cells)
     out['delivered'] = sum(c.get('delivered') or 0 for c in cells)
     out['target'] = sum(c.get('target') or 0 for c in cells)
+    return out
+
+
+def cells_by_configuration(value):
+    """{configuration: where its cell is} of a campaign's built grids, for
+    a page that names a configuration to link its cell: the grid's area
+    and family, the cell's state and label, and the edition whose
+    delivered events it reads (``delivered_edition``, with ``edition`` the
+    name of that edition's record), both empty when nothing is delivered.
+    A cell without a configuration (a sample registered and not asked for)
+    is in no entry."""
+    out = {}
+    for grid in (value or {}).get('grids') or []:
+        for row in grid.get('rows') or []:
+            for cell in row.get('cells') or []:
+                if not cell or not cell.get('pc'):
+                    continue
+                delivered = bool(cell.get('delivered') and cell.get('delivered_edition'))
+                out.setdefault(cell['pc'], {
+                    'area': grid['area'], 'family': grid['family'],
+                    'state': cell.get('state') or '', 'label': cell.get('label') or '',
+                    'delivered_edition': cell.get('delivered_edition') if delivered else '',
+                    'edition': (cell.get('edition') or '') if delivered else '',
+                })
     return out
 
 

@@ -822,6 +822,9 @@ Before each request, `es/evgen_ranges.py` uses HepMC3 directly to extract
 the assigned zero-based positions into a small ASCII HepMC3 file. It
 retains complete events, units, topology, attributes, weights and run
 information, and verifies a round trip against canonical event hashes.
+HepMC3's ROOT tree reader adds the source's generator entries to the run
+information again with every event it reads, so the hash takes each
+distinct generator entry once (EPICPROD_PAYLOAD.md, Evolution, item 28).
 The source reader supports the campaign's HepMC3 ROOT trees and HepMC3
 ASCII. The range manifest records source identity, positions and hashes;
 the simulation reply retains its summary and event-content hash, and the

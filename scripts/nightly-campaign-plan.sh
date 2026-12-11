@@ -10,4 +10,4 @@ source ~/.env
 cd /data/wenauseic/github/swf-monitor/src
 exec /data/wenauseic/github/swf-testbed/.venv/bin/python \
     /data/wenauseic/github/swf-epicprod/scripts/propose-campaign-plan.py \
-    --source 26.07 --target 26.09 --apply --created-by nightly_cron
+    --source 26.07 --target 26.12 --apply --created-by nightly_cron

@@ -234,6 +234,28 @@ Credit is JEDI_Events status 3 or 6.
 Its records are kept under
 `/data/wenauseic/swf-incident-archives/es-dedup-20261026/`.
 
+`scripts/es-duplicate-check.py` finds the events a task registered more than
+once from each job's harness record, JEDI_Events credit and the output dataset
+at JLab Rucio, and names the jobs that share them. Read-only. Event numbers of
+different input files coincide, so for a task over several files `es-dedup.py
+plan-task` makes the decision from the harness records, an event keyed by its
+input file, PanDA's credit choosing the copy that stands. `apply` uses the
+eicprod X.509 proxy, which expired on 2026-10-28; token steps do its work.
+`detach` removes whole duplicates with the production account's PanDA-issued
+token. `fetch` copies each file to be rewritten from its disk replica behind a
+storage-token door (for BNL-XRD its write door, 1094, since the read door the
+catalog names takes no token), verified by Adler-32, so `skim` needs no
+credential. `home` puts each clean copy at its deterministic path behind the
+original's door with a path-scoped storage token, verifies size and Adler-32
+there, registers it in place as the production account and only then detaches
+the original. `scripts/es-dedup-rewrite.sh DECISION WORKDIR LOGDIR IMAGE` runs
+fetch, skim, a dry `home` and `home` for one decision, executing only when the
+dry run would copy, register and detach exactly the decision's rewrites. The
+records of the 3 December cleanups (task 42271; tasks 41202, 41327, 41343,
+41396, 41445, 41463 and 41494) are under
+`/data/wenauseic/swf-incident-archives/es-dedup-42271-20261203/` and
+`es-dedup-older-20261203/`.
+
 ## EVGEN input
 
 A task over a registered EVGEN sample runs on Google as on Perlmutter (NERSC_PERLMUTTER.md, EVGEN input
@@ -253,7 +275,7 @@ named by `gke_pilots.site_input_gcs`.
   pod-level cache, `/pilotdir/esinput`. The batch pilot fetches the job's file in-region with the node's
   credential from the metadata server, checks it against the catalog's size and adler32 and links it into the
   job (`es_batch.fetch_site_staged`, `link_site_staged`); a later job of the same pod on the same file uses
-  the cache. Runtime `native-runtime-google-es-batch-7595097` (archive `d44fb763`) carries it.
+  the cache. Runtimes from `native-runtime-google-es-batch-7595097` (archive `d44fb763`) on carry it.
 - **The shape.** `evgen_es.GOOGLE_SHAPE`: the gun feeder's pod shape (14 slots, three shared reconstruction
   members, 6 GB a core, four-hour ceiling) with the EVGEN switches Perlmutter runs, 100-event units, direct
   access and the site's copy (`site_input`). Every file is streamed to its end at its catalog event
@@ -406,7 +428,7 @@ requested from the PanDA team, regenerates the ranges it left.
 | `cpu_limit` | `'15.8'` | each pod's CPU limit, above its request so the shared reconstruction can use the CPU the node's system pods leave idle; the harness still runs 14 slots (`ATHENA_PROC_NUMBER` follows `cpu`) |
 | `getjobrequests` | 5 | job requests before an idle pilot exits |
 | `proxy`, `secret_name` | as above, `epicprod-pilot-proxy` | the credential |
-| `native_runtime` | `.../canary/native-runtime-e8cc102` | immutable shared direct-pilot launcher/archive bundle; since 2026-10-27 18:40 ET `native-runtime-google-es-batch-cf2c580` (below) |
+| `native_runtime` | `.../canary/native-runtime-e8cc102` | immutable shared direct-pilot launcher/archive bundle; set to `native-runtime-google-es-batch-5524b19` (Operating limits) |
 | `native_image` | `/cvmfs/singularity.opensciencegrid.org/eicweb/eic_xl:26.07.3-stable` | the image containing the pilot's Python and the payload |
 | `es_channel` | `.../canary/es-channel-py313-debian13` | the channel matching Python 3.13 in that image |
 | `queuedata` | `.../canary/queuedata/BNL_ePIC_GOOGLE_es.json` | existing ES storage/cadence overrides, preserved from the previous launcher |
@@ -467,7 +489,22 @@ debug pod with that setting started the payload image as uid 1000
 
 ## Operating limits
 
-**The ES batch channel.** Since 2026-10-27 18:40 ET the runtime is
+**The runtime.** From 14:30 ET on 2026-12-08 the runtime is
+`native-runtime-google-es-batch-5524b19`, published in CVMFS revision 9933
+with every file matching its manifest. It holds the site files of
+`native-runtime-google-es-batch-7595097` (CA bundle, Rucio configuration,
+queue record), the launcher and helpers of commit 5524b19, and the batch
+pilot archive `7a0785c0` that Perlmutter runs from the same morning
+(NERSC_PERLMUTTER.md). Among its changes, the job cleanup moves the pilot out
+of the job's work directory before removing it, so a pilot takes its next job
+(NATIVE_PILOT_CANARY.md, A pilot that stops after its first job). The site
+input fetch (`es_batch.fetch_site_staged`) is unchanged. Google's pods name no
+node directory, so the pilot unpacks and writes the job's log in the pod's
+work directory as before. Pods started earlier finish on their runtime, and
+setting `gke_pilots.native_runtime` back to
+`native-runtime-google-es-batch-7595097` restores the previous one.
+
+**The ES batch channel.** From 2026-10-27 18:40 ET the runtime was
 `native-runtime-google-es-batch-cf2c580`: Google's site files with the batch
 pilot archive `cb2b9bce` that Perlmutter runs, which takes back from PanDA's
 record the ranges of an acquisition whose answer a PanDA restart cut off,

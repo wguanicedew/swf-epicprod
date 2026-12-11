@@ -31,7 +31,7 @@ import django  # noqa: E402
 django.setup()
 
 from pcs.models import Dataset  # noqa: E402
-from pcs.physics_match import derive_physics, taskname_remainder_path  # noqa: E402
+from pcs.physics_match import K_TAG_PROCESSES, derive_physics, taskname_remainder_path  # noqa: E402
 from pcs.services import find_or_create_physics_tag  # noqa: E402
 
 TASKNAME_RE = re.compile(r'group\.EIC\.[\d.]+\.\w+\.(.+)$')
@@ -64,7 +64,7 @@ def _derived_for(remainder):
 def _dry_match(derived):
     if not derived:
         return 'no-derivation'
-    if derived.get('process') in ('BEAMGAS', 'SYNRAD'):
+    if derived.get('process') in K_TAG_PROCESSES:
         return 'background (signal-free tag + k-tag domain)'
     try:
         tag, action = find_or_create_physics_tag(derived, dry_run=True)

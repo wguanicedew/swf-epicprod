@@ -37,12 +37,25 @@ when the record holds a bare name) on this queue when the queue is
 known here (PILOT_SITENAME). A shadow document only says what it would
 do. A document that cannot be fetched or read proceeds.
 
+And a storage token from the PanDA server at the door the job's outputs
+go to, under the task's RECO directory, at a path the task's jobs share
+for five minutes (LANDING_TOKEN_DOOR, LANDING_TOKEN_PATH, LANDING_TOKEN_BASE,
+set by run.sh; on by default, EPICPROD_SWITCH_LANDING_TOKEN=0 turns it off). The PanDA server and the JLab Rucio server both mint storage
+tokens through CILogon. On 2026-12-04 CILogon refused them from 09:30 to
+10:20 and from 14:20 to 14:58 ET, and some 9,000 jobs ran their payloads
+and then failed at upload, about 1,200 core-hours; 8,812 of them had
+started after the refusals began. A refusal by the server, again after
+the retry, declines the landing; a request that gets no answer, or a job
+with no PanDA identity to ask with, proceeds. An Event Service unit asks
+nothing: its harness's close does the upload.
+
 Usage: landing_check.py
 
 Prints one line per check. Exit 0 when every check passes, 4 when any
 definite negative stands after the retry (the reasons are on stdout),
 5 when the job's write door refused with an expired certificate (a
-condition no other worker escapes, so it is its own code), and 0 with
+condition no other worker escapes, so it is its own code), 6 when the
+PanDA server refused the storage token twice (likewise), and 0 with
 a note when a check cannot be formed, since doubt proceeds.
 """
 import configparser
@@ -65,6 +78,15 @@ RETRY_AFTER_S = 10
 DOOR_STAT_PATH = "/"
 DOOR_TIMEOUT_S = 30
 DOOR_CERT_TIMEOUT_S = 20
+# The storage token request (EPICPROD_SWITCH_LANDING_TOKEN).
+TOKEN_TIMEOUT_S = 30
+# The token is asked for a path shared by the task's jobs for five minutes:
+# the PanDA server caches a token per path for an hour and keeps a file and a
+# lock per path, so a path per job would ask CILogon and add two files on the
+# server at every job start, and one path for good would hide an outage for
+# the hour. A refusal is found within five minutes of its start (the
+# session's interval, 2026-12-04).
+TOKEN_BUCKET_S = 300
 # What an xrootd answer of the TLS class looks like. The door with the
 # expired certificate answered "[FATAL] TLS error: resource temporarily
 # unavailable: Unable to connect to epicxrd1.sdcc.bnl.gov; error_ssl
@@ -290,6 +312,67 @@ def check_write_door():
     return True
 
 
+def _ask_token(door, path, base):
+    """One request for the storage token: (outcome, detail), the outcome
+    'issued', 'refused' (the server answered and gave none), 'no_answer'
+    or 'not_formed' (no PanDA identity in the job, or no token module)."""
+    try:
+        import tokens
+    except ImportError as exc:
+        return "not_formed", f"the tokens module is not importable ({exc})"
+    try:
+        tokens.storage_token(door, path, base, ("storage.create", "storage.modify"),
+                             timeout=TOKEN_TIMEOUT_S)
+    except tokens.NoPandaToken as exc:
+        return "not_formed", str(exc)
+    except tokens.TokenRefused as exc:
+        return "refused", str(exc)
+    except Exception as exc:  # noqa: BLE001
+        return "no_answer", f"{exc.__class__.__name__}: {exc}"
+    return "issued", ""
+
+
+def token_path(directory, now=None, attempt=1):
+    """The path the token is asked for: the task's output directory, a
+    five-minute interval and the attempt, so the second ask after a refusal
+    is a request of its own rather than the server's memory of the first."""
+    bucket = int(time.time() if now is None else now) // TOKEN_BUCKET_S
+    return f"{directory.rstrip('/')}/.landing-token/{bucket}.{attempt}"
+
+
+def check_token(ask=_ask_token, sleep=time.sleep, now=time.time):
+    """Ask the PanDA server for a storage token at the door the job's
+    outputs go to, and once more after RETRY_AFTER_S when it refuses; print
+    the outcome. True when the landing may proceed."""
+    if os.environ.get("EPICPROD_SWITCH_LANDING_TOKEN", "1") != "1":
+        print("landing token: off (EPICPROD_SWITCH_LANDING_TOKEN); not checked")
+        return True
+    if os.environ.get("EPICPROD_RECO_HANDOFF"):
+        print("landing token: an Event Service unit asks the PanDA server nothing; not checked")
+        return True
+    door = os.environ.get("LANDING_TOKEN_DOOR", "").strip()
+    directory = os.environ.get("LANDING_TOKEN_PATH", "").strip()
+    if not door or not directory:
+        print("landing token: no door or path named; not checked")
+        return True
+    host = urlparse(door).hostname or door
+    base = os.environ.get("LANDING_TOKEN_BASE", "")
+    outcome, detail = ask(door, token_path(directory, now()), base)
+    if outcome == "refused":
+        sleep(RETRY_AFTER_S)
+        outcome, detail = ask(door, token_path(directory, now(), attempt=2), base)
+    detail = " ".join((detail or "").split())[:200]
+    if outcome == "issued":
+        print(f"landing token for {host} ok")
+        return True
+    if outcome == "refused":
+        print(f"landing token for {host} FAILED: the PanDA server refused the storage "
+              f"token twice, {RETRY_AFTER_S}s apart: {detail}; declining the landing")
+        return False
+    print(f"landing token for {host}: {outcome} ({detail}); proceeding")
+    return True
+
+
 def main():
     ok = True
     formed = 0
@@ -330,10 +413,16 @@ def main():
 
     if not formed:
         print("landing: no reachability check could be formed; proceeding")
+    # The storage token: refused by the server, it is refused to every
+    # worker alike (6).
+    token_ok = check_token()
+
     if not (ok and excluded_ok):
         return 4
     if not door_ok:
         return 5
+    if not token_ok:
+        return 6
     return 0
 
 

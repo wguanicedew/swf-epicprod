@@ -17,7 +17,7 @@ from pcs.commands import (GUN_DEFAULT_BEAMS, _evgen_manifest_internal,
 PAYLOAD = os.path.join(os.path.dirname(__file__), '..', 'swf_epicprod',
                        'payload', 'evgen_generate.py')
 
-# The volatile area's EVGEN/SINGLE/pi+/1GeV/3to50deg/pi+_1GeV_3to50deg.steer
+# The EVGEN area's EVGEN/SINGLE/pi+/1GeV/3to50deg/pi+_1GeV_3to50deg.steer
 # and EVGEN/SINGLE/e-/2GeV/etaScan/e-_2GeV_eta-1.7.steer, read 2026-10-24.
 ANGLE_FILE = '''from DDSim.DD4hepSimulation import DD4hepSimulation
 from g4units import mm, GeV, MeV, degree
@@ -43,7 +43,7 @@ SIM.gun.etaMax = -1.7
 
 
 def task(particle='pi+', energy='1GeV', sample='3to50deg', generator='particle_gun',
-         target=None, source='', trial=False):
+         target=None, source='', trial=False, trial_events=None):
     physics = {'process': 'SINGLE', 'particle': particle, 'gun_energy': energy,
                'beam_energy_electron': 'N/A', 'beam_energy_hadron': 'N/A'}
     ds = SimpleNamespace(
@@ -51,7 +51,9 @@ def task(particle='pi+', energy='1GeV', sample='3to50deg', generator='particle_g
         evgen_tag_id=1, evgen_tag=SimpleNamespace(
             parameters={'generator': generator, 'generator_version': ''}),
         sample_name=sample, expected_events=target, expected_events_source=source,
-        metadata={'trial': 1} if trial else {})
+        metadata=(dict({'trial': 1}, **({'trial_events': trial_events}
+                                        if trial_events else {}))
+                  if trial else {}))
     return SimpleNamespace(dataset_id=1, dataset=ds)
 
 
@@ -124,6 +126,16 @@ class Manifest(unittest.TestCase):
     def test_trial_one_row(self):
         self.assertEqual(_evgen_manifest_internal(task(trial=True), 50),
                          ['SINGLE/pi+/1GeV/3to50deg/pi+_1GeV_3to50deg,steer,50,0000'])
+
+    def test_trial_sized_by_its_events(self):
+        # A trial larger than one job: chunks of the per-job count summing
+        # to its own event count, the last carrying the remainder.
+        stem = 'SINGLE/pi+/1GeV/3to50deg/pi+_1GeV_3to50deg'
+        self.assertEqual(_evgen_manifest_internal(task(trial=True, trial_events=250), 100),
+                         [f'{stem},steer,100,0000', f'{stem},steer,100,0001',
+                          f'{stem},steer,50,0002'])
+        self.assertEqual(_evgen_manifest_internal(task(trial=True, trial_events=100), 500),
+                         [f'{stem},steer,100,0000'])
 
 
 class Steering(unittest.TestCase):

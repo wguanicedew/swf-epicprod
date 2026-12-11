@@ -19,8 +19,9 @@ caller that puts it in ``X509_USER_PROXY`` first names the robot proxy in
 - ``door_access``: the URL and environment for an xrootd command at a
   storage door: a path-scoped storage token over TLS for a door that
   takes PanDA's storage tokens (``EPICPROD_TOKEN_DOORS``, host:port:
-  BNL-XRD's write door epicxrd1:1094 and JLab's dtn-rucio:1094 by
-  default), else the proxy when one is given, else no credential.
+  BNL-XRD's write door epicxrd1:1094, JLab's dtn-rucio:1094 and
+  LANCASTER-XRD's xgate.hec.lancs.ac.uk:1094 by default), else the proxy
+  when one is given, else no credential.
   BNL-XRD's read door (1095) speaks no TLS and reads without a
   credential. The token's scope path is the door path less the RSE's
   ``oidc_base_path`` (``OIDC_BASE_PATHS``; Anil Panta, 2026-10-22): the
@@ -44,13 +45,17 @@ STORAGE_TOKEN_CLIENT = os.environ.get('EPICPROD_STORAGE_TOKEN_CLIENT', 'storage'
 JLAB_RUCIO_URL = os.environ.get('JLAB_RUCIO_URL', 'https://rucio-server.jlab.org:443')
 JLAB_RUCIO_ACCOUNT = os.environ.get('EVGEN_RUCIO_ACCOUNT', 'eicprod')
 TOKEN_DOORS = {h.strip() for h in os.environ.get(
-    'EPICPROD_TOKEN_DOORS', 'epicxrd1.sdcc.bnl.gov:1094,dtn-rucio.jlab.org:1094').split(',')
+    'EPICPROD_TOKEN_DOORS',
+    'epicxrd1.sdcc.bnl.gov:1094,dtn-rucio.jlab.org:1094,xgate.hec.lancs.ac.uk:1094').split(',')
     if h.strip()}
 # Each door host's RSE oidc_base_path values, removed from the door path to
 # form a storage token's scope path. dtn-rucio serves EIC-XRD
-# (/volatile/eic/EPIC) and EIC-XRD-LOG (/work/eic3/EPIC/eic); BNL-XRD
-# strips nothing.
-OIDC_BASE_PATHS = {'dtn-rucio.jlab.org': ('/volatile', '/work/eic3/EPIC')}
+# (/cache/eic/EPIC, oidc_base_path /cache) and EIC-XRD-LOG
+# (/work/eic3/EPIC/eic); /volatile is kept for door paths still written
+# there. xgate serves LANCASTER-XRD (/cephfs/grid/epic, oidc_base_path
+# /cephfs/grid). BNL-XRD strips nothing.
+OIDC_BASE_PATHS = {'dtn-rucio.jlab.org': ('/cache', '/volatile', '/work/eic3/EPIC'),
+                   'xgate.hec.lancs.ac.uk': ('/cephfs/grid',)}
 # A cached token is used while it has this long left.
 TOKEN_MARGIN_S = 600
 # The JLab Rucio server saves a token at its first use, and requests that
@@ -67,6 +72,11 @@ _cache = {}
 
 class NoToken(Exception):
     """The PanDA server gave no token."""
+
+
+class TokenRefused(NoToken):
+    """The PanDA server answered and gave no token: its token issuer
+    (CILogon) refused it."""
 
 
 def _login_proxy():
@@ -117,12 +127,12 @@ def panda_token(client_name, audience=None, scope=None, timeout=60):
     except Exception as e:                                    # noqa: BLE001
         raise NoToken(f'PanDA token request failed: {e}')
     if not body.get('success'):
-        raise NoToken(f"PanDA refused a {client_name} token: {body.get('message')}")
+        raise TokenRefused(f"PanDA refused a {client_name} token: {body.get('message')}")
     data = body.get('data')
     token = (data.get('user_proxy') if isinstance(data, dict) else data) or ''
     token = token.strip()
     if not token:
-        raise NoToken(f'PanDA returned no {client_name} token')
+        raise TokenRefused(f'PanDA returned no {client_name} token')
     with _lock:
         _cache[key] = (token, _expiry(token) or time.time() + 3600)
     return token

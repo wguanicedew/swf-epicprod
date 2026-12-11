@@ -1419,6 +1419,13 @@ def run_cycle(*, dry_run=False, created_by='front'):
         rolling_cfg=task_failure_guard.rolling_settings(setting),
         legacy=bool(setting('front.task_guard.legacy', True))),
         failed('task failure guard')) or []
+    # Whether CILogon issues storage tokens; once it does again, the tasks
+    # the guard paused for its refusals resume (CONTINUOUS_PRODUCTION.md,
+    # CILogon holds).
+    from swf_epicprod import cilogon_watch
+    cilogon = _safe('cilogon watch', lambda: cilogon_watch.run(
+        queues, enabled=enabled, mode=mode, dry_run=dry_run, created_by=created_by),
+        failed('cilogon watch')) or {}
     # A feed switched off with an automatic return comes back on when its
     # criterion holds, before this cycle reads the queue settings.
     from swf_epicprod import feed_guard
@@ -1608,6 +1615,7 @@ def run_cycle(*, dry_run=False, created_by='front'):
                'jedi_throttled': jedi_throttled,
                'task_failure_guard': task_guard,
                'feed_guard': feed_returns,
+               'cilogon_watch': cilogon,
                'idle_move': idle,
                'queues': len(queues), 'decisions_recorded': written,
                'errors': errors,

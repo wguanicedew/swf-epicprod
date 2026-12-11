@@ -29,6 +29,59 @@ def _beam_pair(beam):
     return ('N/A', 'N/A')
 
 
+#: Standalone background processes the record carries as the signal-free
+#: ``p6001`` physics tag plus a ``k`` background tag. None is: a beam-gas or
+#: synchrotron-radiation sample is a signal sample of the Background category,
+#: with a physics tag of its own. Records made before keep the tags they have.
+K_TAG_PROCESSES = ()
+
+#: A SYNRAD path names the beam-pipe coating as ``<Material>Coating/<N>um``.
+#: The path reader takes it in the path's own case only, so one coating has
+#: one spelling on a physics tag; the EVGEN sweep, which holds a lower-cased
+#: DID tail, reads it in any case (``_coating(segs, any_case=True)``).
+_COATING_RE = re.compile(r'^[A-Za-z]+Coating$')
+_THICKNESS_RE = re.compile(r'^\d+(\.\d+)?um$')
+_COATING_ANY_CASE_RE = re.compile(_COATING_RE.pattern, re.IGNORECASE)
+_THICKNESS_ANY_CASE_RE = re.compile(_THICKNESS_RE.pattern, re.IGNORECASE)
+#: A beam-gas path names the machine setting as ``<N>Ahr/MachineRuntime<t>``:
+#: the integrated beam current the vacuum is conditioned to, and the machine
+#: time the sample covers.
+_VACUUM_RE = re.compile(r'^\d+Ahr$')
+_RUNTIME_RE = re.compile(r'^MachineRuntime\w+$')
+
+
+#: The physics-tag settings that tell one standalone background sample from
+#: another of the same process and beams: the SYNRAD coating, and the
+#: beam-gas source, mechanism, vacuum and machine runtime.
+BACKGROUND_SETTING_AXES = ('coating', 'bg_source', 'bg_mechanism', 'vacuum',
+                           'machine_runtime')
+
+
+def background_setting_words(params):
+    """'GoldCoating/10um' or 'electron brems 10000Ahr MachineRuntime50s':
+    the values a physics tag gives for the standalone-background settings,
+    in axis order, '' when it gives none. For a line a person reads; the
+    settings are part of the tag's identity, so two tags of one process and
+    beams read apart by them."""
+    params = params or {}
+    return ' '.join(str(params[axis]) for axis in BACKGROUND_SETTING_AXES
+                    if params.get(axis) and str(params[axis]).upper() != 'N/A')
+
+
+def _coating(segs, any_case=False):
+    """'GoldCoating/10um' from the segments of a SYNRAD path, '' when the
+    path names no coating. ``any_case`` reads a path whose case was not
+    kept; the result is then for comparison, not for a tag."""
+    coating_re, thickness_re = ((_COATING_ANY_CASE_RE, _THICKNESS_ANY_CASE_RE)
+                                if any_case else (_COATING_RE, _THICKNESS_RE))
+    for i, s in enumerate(segs):
+        if coating_re.match(s):
+            if i + 1 < len(segs) and thickness_re.match(segs[i + 1]):
+                return f'{s}/{segs[i + 1]}'
+            return s
+    return ''
+
+
 # ── physics-tag token vocabulary (scanned at ANY path position) ───────────────
 # The catalog paths are not positional: a physics token (q2, species, decay,
 # beam-config, ...) can sit at any depth, be compounded (coherent_ep), or live
@@ -83,6 +136,9 @@ def _is_ion(tok):
 _NUCLEON    = {'ep', 'en'}
 _MASS_RE    = re.compile(r'^ma_[0-9]')
 _CHANNEL_RE = re.compile(r'^aem')
+#: lepton-flavour-violating channels of an electron beam, read under
+#: EW_BSM/LFV only: e to tau, e to mu
+_LFV_CHANNELS = {'etau', 'emu'}
 _UPSILON_RE = re.compile(r'^upsilon(1s|2s|3s)(photo|_threshold)_ab_(hiAcc|hiDiv)_(\d+x\d+)')
 _BEAMCONFIG = {'hiAcc', 'hiDiv'}
 #: proton energies at which the afterburner has one configuration (ip6_ep_)
@@ -108,8 +164,11 @@ def taskname_remainder_path(remainder):
     fragmenting before derivation sees them. A dot before a beam token
     (``eHe3.9x166``, ``Pb208.5x110``) separates: the digit ending an ion
     species and the digit starting the beam pair are not a decimal, and
-    gluing them lost the species (the 26.07 BeAGLE eHe3 tags)."""
-    protected = re.sub(r'(\d)\.(?!\d+x\d+(?:\.|$))(\d)', '\\1\x00\\2', remainder or '')
+    gluing them lost the species (the 26.07 BeAGLE eHe3 tags). The digits
+    beside a dot are looked at, not consumed, so every dot of a version
+    run stays (``pythia6-eic.1.0.0`` -> ``pythia6-eic/1.0.0``; consuming
+    them read ``1.0/0``)."""
+    protected = re.sub(r'(?<=\d)\.(?!\d+x\d+(?:\.|$))(?=\d)', '\x00', remainder or '')
     return protected.replace('.', '/').replace('\x00', '.')
 
 
@@ -144,8 +203,11 @@ def derive_physics(path, beam=''):
     param dict, or ``None`` when no physics area is present. Excludes the angle
     range (a sample variant), radiation, and generator (EVGEN-tag axes).
 
-    BACKGROUNDS resolve to process BEAMGAS/SYNRAD so the caller can route them to
-    the signal-free p6001 physics tag plus a k background tag.
+    BACKGROUNDS resolve to process BEAMGAS or SYNRAD, tagged like any signal:
+    SYNRAD by its beam energies and the beam-pipe coating its path names,
+    BEAMGAS by its beam, the beam that scatters (``bg_source``), the mechanism
+    where the path names one, and the machine setting (``vacuum``,
+    ``machine_runtime``). The generator and its release are the evgen tag's.
     """
     segs = _physics_area_segments(path)
     if not segs or invalid_x_window(path):
@@ -162,10 +224,26 @@ def derive_physics(path, beam=''):
         e, h = _beam_pair(beam)
         sub = rest[0] if rest else ''
         if sub == 'SYNRAD':
-            return {'process': 'SYNRAD', 'beam_energy_electron': e, 'beam_energy_hadron': h}
-        return {'process': 'BEAMGAS', 'beam_energy_electron': e, 'beam_energy_hadron': h,
-                'bg_source': rest[1] if len(rest) > 1 else '',
-                'bg_mechanism': rest[2] if len(rest) > 2 else ''}
+            if (e, h) == ('N/A', 'N/A'):
+                e, h = _bg_beam(rest, '')
+            out = {'process': 'SYNRAD', 'beam_energy_electron': e, 'beam_energy_hadron': h}
+            coating = _coating(rest)
+            if coating:
+                out['coating'] = coating
+            return out
+        source = rest[1] if len(rest) > 1 else ''
+        if (e, h) == ('N/A', 'N/A'):
+            e, h = _bg_beam(rest, source)
+        out = {'process': 'BEAMGAS', 'beam_energy_electron': e, 'beam_energy_hadron': h,
+               'bg_source': source,
+               'bg_mechanism': rest[2] if len(rest) > 2 and rest[2] in _BG_MECHANISMS else ''}
+        vacuum = next((t for t in rest if _VACUUM_RE.match(t)), '')
+        runtime = next((t for t in rest if _RUNTIME_RE.match(t)), '')
+        if vacuum:
+            out['vacuum'] = vacuum
+        if runtime:
+            out['machine_runtime'] = runtime
+        return out
 
     sig = {}
     if area in ('DIS', 'DDIS'):
@@ -181,7 +259,7 @@ def derive_physics(path, beam=''):
     elif area == 'EXCLUSIVE':
         sig['process'] = _strip_abconv(rest[0]) if rest else 'EXCLUSIVE'
     elif area == 'EW_BSM':
-        sig['process'] = rest[0] if rest else 'EW_BSM'       # ALP
+        sig['process'] = rest[0] if rest else 'EW_BSM'       # ALP, LFV
     else:
         sig['process'] = area
 
@@ -216,6 +294,8 @@ def derive_physics(path, beam=''):
             elif tok in _FINAL_STATE:     sig['final_state'] = tok
             elif _MASS_RE.match(tok):     sig['mass'] = tok
             elif _CHANNEL_RE.match(tok):  sig['channel'] = tok
+            elif sig['process'] == 'LFV' and tok in _LFV_CHANNELS:
+                sig['channel'] = tok
 
     if ions:
         sig['beam_species'] = ions[0]
@@ -298,11 +378,22 @@ _EVGEN_NAMES = ('EpIC', 'BeAGLE', 'sartre', 'eSTARlight', 'eicMesonSFGen',
                 'lAger', 'rapgap', 'DEMPgen', 'DJANGOH', 'GETaLM')
 _PYTHIA_RE = re.compile(r'^[Pp]ythia[ _]?(\d)(.*)$')
 #: Named pythia builds whose version is the next path segment
-#: (``pythia6-lhapdf/1.1.0``). Split as one token it read as pythia6 at
-#: version '6-lhapdf', which no EvGen tag carries. pythia6-eic has the same
-#: shape but ~30 bound PCs derive from its current reading; it joins this set
-#: only with a reviewed repair of those bindings.
-_NAMED_BUILDS = {'pythia6-lhapdf'}
+#: (``pythia6-lhapdf/1.1.0``, ``pythia6-eic/1.0.0``). Split as one token
+#: such a build reads as pythia6 at version '6-lhapdf' / '6-eic', which
+#: merges every release of the build into one generator identity.
+_NAMED_BUILDS = {'pythia6-lhapdf', 'pythia6-eic'}
+#: Background processes whose path names a ``dataprod_rel`` release but
+#: not the repository it is a release of: the generator is the repository
+#: (``EVGEN/BACKGROUNDS/SYNRAD/dataprod_rel_1.0.0/...``). Their standalone
+#: records carry no sample: the physics tag and this generator identify them.
+_RELEASE_REPOSITORY = {'SYNRAD': 'EIC_SR_Geant4'}
+#: Repositories a background path names itself, in the segment above the
+#: ``dataprod_rel`` release (``BACKGROUNDS/BEAMGAS/electron/brems/
+#: EIC_ESR_Xsuite/dataprod_rel_1.0.1/...``): the generator is the
+#: repository, under this spelling for any case of the path segment (the
+#: EVGEN sweep holds a lower-cased DID tail).
+_PATH_REPOSITORIES = {'eic_esr_xsuite': 'EIC_ESR_Xsuite'}
+_RELEASE_SEGMENT_RE = re.compile(r'^dataprod_rel_\d+(\.\d+)*$')
 _SEG_VERSION_RE = re.compile(r'^v?\d+(\.\d+)+$')
 
 
@@ -345,7 +436,13 @@ def derive_evgen(path, gen_version=''):
 
     - ``EVGEN/SINGLE/...`` samples are the particle gun.
     - A background ``dataprod_rel`` release names no generator; the generator is
-      the repository (e.g. EIC_ESR_Xsuite, EIC_SR_Geant4).
+      the repository (e.g. EIC_ESR_Xsuite, EIC_SR_Geant4), from the release
+      tag where it gives one, else the repository of the path's process
+      (``BACKGROUNDS/SYNRAD/dataprod_rel_1.0.0`` is a release of
+      EIC_SR_Geant4) or the repository the path names above the release
+      (``BACKGROUNDS/BEAMGAS/.../EIC_ESR_Xsuite/dataprod_rel_1.0.1``),
+      with or without the ``EVGEN`` root: a produced dataset's path below
+      its detector configuration has none.
     - Otherwise a '<Generator><Version>' token from the gen_version release tag
       or the path is split; a bare generator with no version resolves to None.
     """
@@ -400,6 +497,18 @@ def derive_evgen(path, gen_version=''):
         repo = gv.split('github.com/', 1)[1].split('/releases', 1)[0].split('/')[-1]
         if repo:
             return _with_rad({'generator': repo, 'generator_version': release})
+    body = segs[1:] if segs[0] == 'EVGEN' else segs
+    if (len(body) > 2 and body[0] == 'BACKGROUNDS'
+            and body[1] in _RELEASE_REPOSITORY
+            and _RELEASE_SEGMENT_RE.match(body[2])):
+        return {'generator': _RELEASE_REPOSITORY[body[1]],
+                'generator_version': body[2]}
+    if body and body[0].upper() == 'BACKGROUNDS':
+        for name, rel in zip(body[1:], body[2:]):
+            if (name.lower() in _PATH_REPOSITORIES
+                    and _RELEASE_SEGMENT_RE.match(rel)):
+                return {'generator': _PATH_REPOSITORIES[name.lower()],
+                        'generator_version': rel}
     # A named build is read before the token split, which would take its
     # name for '<family><version>' — from the release tag first, then the path.
     build = _named_build([s for s in gv.split('/') if s])

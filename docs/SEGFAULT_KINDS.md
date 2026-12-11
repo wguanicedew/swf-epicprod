@@ -253,7 +253,8 @@ on the job's `EpicProdJob` row under `data['es_record']` for every
 Event Service job that ended, whatever its status. A failed unit there
 carries its unit id, slot, range (one-based `startEvent` and
 `lastEvent`), wall time, path (`run.sh` for a slot's first unit,
-`resident` for its later ones) and message, and, under `simulation`,
+`resident` for its later ones, `run.sh fresh` for a second run) and
+message, and, under `simulation`,
 the request the slot sent its resident npsim: the input's LFN and
 path, the zero-based first event, the event count and the request
 seed. The resident seeds each request's whole random stream with that
@@ -271,7 +272,15 @@ the seed determine the unit's simulation.
   `-8`);
 - it is a run.sh unit whose payload stopped in the resident request on
   a request (input, first event, count, seed) already recorded as a
-  crash of the task: the same request crashing again on a later pass.
+  crash of the task: the same request crashing again on a later pass;
+- its range failed twice in the same stage, simulation or
+  reconstruction, the second time alone and in fresh processes (the
+  record's `repeated_failure`; EPICPROD_PAYLOAD.md, Event Service ranges
+  that fail every time): form `fatal` when the payload reported the
+  range fatal, `repeated` when its pilot could not take that report. This
+  form files reconstruction failures and hangs, which no other form does;
+  the input file is the record's `input_lfn` where the unit carries no
+  simulation request.
 
 The units failed by a death's consequences (the next request refused
 at the dead resident's socket, a range file missing after a restart,
@@ -291,7 +300,9 @@ the units the task's filed records ran; the minutes are the request
 times; the signature's jobs are the Event Service jobs carrying the
 crashes. A crashed unit's events go back to the file, so the loss is
 the events no pass delivered, read from the task's delivery once its
-passes are spent, and is not computed here.
+passes are spent, and is not computed here. A range reported fatal is
+not run again, and its events are lost; the signature counts those
+crashes under `data['fatal']`.
 
 **The nightly pass.** The inventory's Event Service pass
 (`scripts/segfault-inventory.py`, after the Hilog pass) reads from

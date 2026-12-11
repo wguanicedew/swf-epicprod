@@ -114,7 +114,7 @@ def definition(settings):
     if 'report_barrier' in cfg and type(cfg['report_barrier']) is not bool:
         raise ValueError('production ES report_barrier must be a boolean')
     for key in ('handoff_in_place', 'unit_local', 'input_names', 'local_scratch', 'nersc_input',
-                'site_input', 'local_work', 'record_per_close'):
+                'site_input', 'local_work', 'record_per_close', 'fatal_ranges'):
         if key in cfg and type(cfg[key]) is not bool:
             raise ValueError(f'production ES {key} must be a boolean')
     if cfg.get('input_names') and not evgen:
@@ -127,8 +127,13 @@ def definition(settings):
                                  or len(cfg['input_files']) != cfg['files']):
         raise ValueError('production ES input_files must name each of its EVGEN files')
     if 'file_events' in cfg:
+        # Compared as names, not in order: every reader looks a file's count
+        # up by its name, and the stored setup (JSONB) returns an object's
+        # keys shortest first, so run10 no longer follows run1 as it does in
+        # input_files (p4265, 2026-11-27).
         fe = cfg['file_events']
-        if (not evgen or not isinstance(fe, dict) or list(fe) != list(cfg.get('input_files') or [])
+        if (not evgen or not isinstance(fe, dict)
+                or sorted(fe) != sorted(cfg.get('input_files') or [])
                 or any(type(n) is not int or n <= 0 for n in fe.values())
                 or sum(fe.values()) != cfg['events'] or max(fe.values()) != cfg['events_per_file']):
             raise ValueError('production ES file_events must give each input file its events, '
@@ -159,17 +164,28 @@ def definition(settings):
 
 
 def apply(spec, settings):
-    """Keep the ordinary PCS producer, provenance, outputs and recording path."""
+    """Keep the ordinary PCS producer, provenance, outputs and recording path.
+    A trial (docs/PCS.md, Trials) keeps them too, with its RECO under its own
+    root and the trial lifetime on everything it registers."""
     cfg = definition(settings)
-    if spec.get('trial'):
-        raise ValueError('a production ES sample is a whole production task, not a trial')
+    trial = spec.get('trial') or {}
     outputs = spec.get('outputs') or []
     if len(outputs) != 1 or outputs[0].get('level') != 'RECO':
         raise ValueError('production ES currently requires one RECO output dataset')
     dataset = outputs[0]['dataset']
-    if not dataset.startswith('/RECO/'):
+    if trial:
+        root = str(trial.get('outputRoot') or '').strip('/')
+        if not root or dataset != f'/{root}/RECO':
+            raise ValueError('an Event Service trial registers its RECO under its own trial root')
+    elif not dataset.startswith('/RECO/'):
         raise ValueError('production ES output must use the production RECO namespace')
     env = spec['env']
+    if trial:
+        # Each unit's run.sh reads the sandbox's environment file: the trial
+        # root and lifetime there route its RECO and the close's registration
+        # under the trial root, expiring (run.sh, the trial outputs).
+        env['TRIAL_OUTPUT_ROOT'] = root
+        env['TRIAL_LIFETIME_S'] = str(int(trial.get('lifetimeDays') or 14) * 86400)
     evgen = cfg.get('input') == 'evgen'
     if evgen:
         if env.get('EVGEN_INTERNAL') == 'true':
@@ -232,65 +248,7 @@ def apply(spec, settings):
         # removes that scratch, was served one unit at a time across the node
         # (canary 41481).
         env['EPICPROD_SWITCH_ES_LOCAL_SCRATCH'] = '1'
-    prefix = {
-        'ES_WORKER_PROXY': '1',
-        'ES_PAYLOAD_IMAGE': spec['containerImage'], 'ES_SLOTS': cfg['slots'],
-        'ES_EVENTS_PER_UNIT': str(cfg['unit_events']), 'ES_CLOSE_S': str(cfg['close_s']),
-        'ES_DEADLINE_S': str(cfg['deadline_s']), 'ES_MARGIN_S': str(cfg['margin_s']),
-        'ES_OUTPUT_DATASET': dataset,
-    }
-    if cfg.get('batch_channel'):
-        prefix['EPICPROD_SWITCH_ES_BATCH_CHANNEL'] = '1'
-    if evgen:
-        # Each file's event count, for the batch pilot: a range it rebuilds
-        # after a lost acquisition ends at the file's last event, which a short
-        # last range does before the range size (es_batch.file_events).
-        prefix['EPICPROD_ES_FILE_EVENTS'] = ','.join(f'{lfn}:{n}' for lfn, n in cfg['file_events'].items())
-    if cfg.get('min_unit_events'):
-        prefix['ES_MIN_UNIT_EVENTS'] = str(cfg['min_unit_events'])
-    if cfg.get('parallel_start'):
-        prefix['EPICPROD_SWITCH_ES_COHORT_START'] = '1'
-    if cfg.get('fast_merge'):
-        prefix['EPICPROD_SWITCH_ES_FAST_MERGE'] = '1'
-    if cfg.get('resident_unit'):
-        prefix['EPICPROD_SWITCH_ES_RESIDENT_UNIT'] = '1'
-        # A slot's dead resident is restarted; a slot whose restarts are
-        # spent takes no more units (job 6254767: one dead resident failed
-        # 960 units, 480,000 ranges).
-        prefix['EPICPROD_SWITCH_ES_RESIDENT_RESTART'] = '1'
-    if cfg.get('close_max_files'):
-        prefix['ES_CLOSE_MAX_FILES'] = str(cfg['close_max_files'])
-    if cfg.get('close_concurrency'):
-        prefix['ES_CLOSE_CONCURRENCY'] = str(cfg['close_concurrency'])
-    if cfg.get('reco_pool'):
-        prefix['EPICPROD_SWITCH_ES_RECO_POOL'] = str(cfg['reco_pool'])
-    if cfg.get('reco_async'):
-        prefix['EPICPROD_SWITCH_ES_RECO_ASYNC'] = '1'
-    if cfg.get('report_barrier'):
-        prefix['EPICPROD_SWITCH_ES_REPORT_BARRIER'] = '1'
-    if cfg.get('notice'):
-        # A preemption's SIGTERM ends the job in its notice (es_harness.py).
-        prefix['EPICPROD_SWITCH_ES_NOTICE'] = '1'
-    if cfg.get('preempt_at_s'):
-        # A controlled preemption (es_harness.py --preempt-at-s): a test of
-        # the close-out of a lost node, never a production shape by itself.
-        prefix['ES_PREEMPT_AT_S'] = str(cfg['preempt_at_s'])
-        if cfg.get('preempt_notice_s'):
-            prefix['ES_PREEMPT_NOTICE_S'] = str(cfg['preempt_notice_s'])
-        if cfg.get('preempt_pilot'):
-            prefix['ES_PREEMPT_PILOT'] = '1'
-        if cfg.get('preempt_first_job'):
-            prefix['ES_PREEMPT_FIRST_JOB'] = '1'
-    command =' '.join(k + '=' + shlex.quote(v) for k, v in prefix.items())
-    # The gun's input is its small generation plan, read in place. An EVGEN
-    # file is staged by the pilot, so the payload simulates from the job's
-    # own file (run.sh, EPICPROD_INPUT_LOCAL), never from the door path of
-    # the manifest's first row.
-    command += (' python3 evgen_job_dispatcher.py es-production '
-                + shlex.quote(spec['csvBase']) + ' ' + shlex.quote(spec['outDS'])
-                + ' $PILOT_EVENTRANGECHANNEL'
-                + ('' if evgen and not (cfg.get('nersc_input') or cfg.get('site_input'))
-                   else ' --accessmode=direct'))
+    command = _command(spec, cfg, dataset=dataset)
     if evgen and 'input_offset' in cfg:
         # One unread segment of one file: JEDI takes the file at the
         # segment's length, the catalog's count set aside, so its ranges run
@@ -327,6 +285,160 @@ def apply(spec, settings):
         # The input read where it resides: the catalog's dataset, limited to
         # the files the manifest covers (JEDI's template ``files``).
         spec['inputFiles'] = list(cfg['input_files'])
+    return spec
+
+
+def _command(spec, cfg, dataset=None, stamp=None):
+    """The job's command: the harness settings as an environment prefix on
+    the dispatcher, whose ``es-production`` mode registers into the task's
+    RECO dataset and whose ``es`` mode, for a canary named by its stamp,
+    into the expiring dataset under epic:/TEST/canary/ (swf-monitor
+    scripts/evgen_job_dispatcher.py, run_event_service)."""
+    evgen = cfg.get('input') == 'evgen'
+    prefix = {
+        'ES_WORKER_PROXY': '1',
+        'ES_PAYLOAD_IMAGE': spec['containerImage'], 'ES_SLOTS': cfg['slots'],
+        'ES_EVENTS_PER_UNIT': str(cfg['unit_events']), 'ES_CLOSE_S': str(cfg['close_s']),
+        'ES_DEADLINE_S': str(cfg['deadline_s']), 'ES_MARGIN_S': str(cfg['margin_s']),
+    }
+    if stamp is None:
+        prefix['ES_OUTPUT_DATASET'] = dataset
+        if spec['env'].get('TRIAL_OUTPUT_ROOT'):
+            # The dispatcher takes a trial's RECO under its root as the
+            # task's declared dataset (run_event_service).
+            prefix['TRIAL_OUTPUT_ROOT'] = spec['env']['TRIAL_OUTPUT_ROOT']
+    if cfg.get('batch_channel'):
+        prefix['EPICPROD_SWITCH_ES_BATCH_CHANNEL'] = '1'
+    if evgen:
+        # Each file's event count, for the batch pilot: a range it rebuilds
+        # after a lost acquisition ends at the file's last event, which a short
+        # last range does before the range size (es_batch.file_events).
+        prefix['EPICPROD_ES_FILE_EVENTS'] = ','.join(f'{lfn}:{n}' for lfn, n in cfg['file_events'].items())
+    if cfg.get('min_unit_events'):
+        prefix['ES_MIN_UNIT_EVENTS'] = str(cfg['min_unit_events'])
+    if cfg.get('parallel_start'):
+        prefix['EPICPROD_SWITCH_ES_COHORT_START'] = '1'
+    if cfg.get('fast_merge'):
+        prefix['EPICPROD_SWITCH_ES_FAST_MERGE'] = '1'
+    if cfg.get('resident_unit'):
+        prefix['EPICPROD_SWITCH_ES_RESIDENT_UNIT'] = '1'
+        # A slot's dead resident is restarted; a slot whose restarts are
+        # spent takes no more units (job 6254767: one dead resident failed
+        # 960 units, 480,000 ranges).
+        prefix['EPICPROD_SWITCH_ES_RESIDENT_RESTART'] = '1'
+    if cfg.get('close_max_files'):
+        prefix['ES_CLOSE_MAX_FILES'] = str(cfg['close_max_files'])
+    if cfg.get('close_concurrency'):
+        prefix['ES_CLOSE_CONCURRENCY'] = str(cfg['close_concurrency'])
+    if cfg.get('reco_pool'):
+        prefix['EPICPROD_SWITCH_ES_RECO_POOL'] = str(cfg['reco_pool'])
+    if cfg.get('reco_async'):
+        prefix['EPICPROD_SWITCH_ES_RECO_ASYNC'] = '1'
+    if cfg.get('report_barrier'):
+        prefix['EPICPROD_SWITCH_ES_REPORT_BARRIER'] = '1'
+    if cfg.get('notice'):
+        # A preemption's SIGTERM ends the job in its notice (es_harness.py).
+        prefix['EPICPROD_SWITCH_ES_NOTICE'] = '1'
+    if cfg.get('fatal_ranges'):
+        # A range that fails again, alone in fresh processes, is reported
+        # fatal and never dispatched again (EPICPROD_PAYLOAD.md, Event Service
+        # ranges that fail every time; task 42271's two such ranges).
+        prefix['EPICPROD_SWITCH_ES_FATAL_RANGES'] = '1'
+    if cfg.get('preempt_at_s'):
+        # A controlled preemption (es_harness.py --preempt-at-s): a test of
+        # the close-out of a lost node, never a production shape by itself.
+        prefix['ES_PREEMPT_AT_S'] = str(cfg['preempt_at_s'])
+        if cfg.get('preempt_notice_s'):
+            prefix['ES_PREEMPT_NOTICE_S'] = str(cfg['preempt_notice_s'])
+        if cfg.get('preempt_pilot'):
+            prefix['ES_PREEMPT_PILOT'] = '1'
+        if cfg.get('preempt_first_job'):
+            prefix['ES_PREEMPT_FIRST_JOB'] = '1'
+    command =' '.join(k + '=' + shlex.quote(v) for k, v in prefix.items())
+    # The gun's input is its small generation plan, read in place. An EVGEN
+    # file is staged by the pilot, so the payload simulates from the job's
+    # own file (run.sh, EPICPROD_INPUT_LOCAL), never from the door path of
+    # the manifest's first row.
+    mode, name = ('es-production', spec['outDS']) if stamp is None else ('es', stamp)
+    command += (f' python3 evgen_job_dispatcher.py {mode} '
+                + shlex.quote(spec['csvBase']) + ' ' + shlex.quote(name)
+                + ' $PILOT_EVENTRANGECHANNEL'
+                + ('' if evgen and not (cfg.get('nersc_input') or cfg.get('site_input'))
+                   else ' --accessmode=direct'))
+    return command
+
+
+# The Event Service payload canary (site-canary IMPLEMENTATION.md, Payload
+# canaries; NERSC_PERLMUTTER.md, Payload canaries and probes): the first
+# events of a feeder's gun sample, in the queue's production shape as the
+# feeder submits it now, as one canary job whose outputs expire. A harness
+# deadline bounds the node it holds if the job stalls.
+CANARY_DEADLINE_S = 1800
+CANARY_MARGIN_S = 300
+
+
+def feeder_shape(queue):
+    """The production Event Service shape a queue's feeder submits."""
+    from . import google_production, perlmutter_production
+    shapes = {perlmutter_production.QUEUE: perlmutter_production.SHAPE,
+              google_production.QUEUE: google_production.SHAPE}
+    if queue not in shapes:
+        raise ValueError(f'{queue} has no production Event Service shape')
+    return dict(shapes[queue])
+
+
+def canary_settings(es, queue, events):
+    """An Event Service canary's settings: the queue's production shape over
+    a gun sample's generation plan, its first ``events`` events in one job."""
+    if not es or es.get('input') == 'evgen':
+        raise ValueError('an Event Service canary runs a particle-gun sample')
+    if type(events) is not int or not 0 < events <= int(es.get('events') or 0):
+        raise ValueError("an Event Service canary takes from 1 to its sample's planned events")
+    path = str(es.get('row') or '').split(',')[0]
+    return definition(dict(feeder_shape(queue), events=events, input_events=events,
+                           events_per_job=events, input_dataset=es.get('input_dataset'),
+                           row=f'{path},steer,{events},0000',
+                           deadline_s=CANARY_DEADLINE_S, margin_s=CANARY_MARGIN_S))
+
+
+def trial_settings(es, events):
+    """A trial's Event Service settings (docs/PCS.md, Trials): the task's own
+    shape over its own input, its first ``events`` events in one job. A gun
+    sample takes the first events of its generation plan; an EVGEN sample the
+    first events of its first file, as one segment at offset 0 (the form of
+    evgen_es.tails)."""
+    if not es:
+        raise ValueError('an Event Service trial needs the task\'s Event Service setup')
+    if type(events) is not int or events <= 0:
+        raise ValueError('an Event Service trial takes a positive number of events')
+    if es.get('input') == 'evgen':
+        files = dict(es.get('file_events') or {})
+        if not files and es.get('input_files') and es.get('events_per_file'):
+            # A setup from before the per-file counts read every file to the
+            # smallest file's count, so each file holds at least that many.
+            files = {es['input_files'][0]: int(es['events_per_file'])}
+        if not files:
+            raise ValueError('an Event Service trial over EVGEN input needs its setup\'s files')
+        lfn, total = next(iter(files.items()))
+        n = min(events, int(total))
+        return definition(dict(es, input_files=[lfn], files=1, events=n, events_per_file=n,
+                               file_events={lfn: n}, input_offset=0))
+    if events > int(es.get('events') or 0):
+        raise ValueError("an Event Service trial takes at most its sample's planned events")
+    path = str(es.get('row') or '').split(',')[0]
+    return definition(dict(es, events=events, input_events=events, events_per_job=events,
+                           row=f'{path},steer,{events},0000'))
+
+
+def canary(spec, stamp):
+    """A production ES spec (``apply``) as its canary: the dispatcher's
+    ``es`` mode with its outputs under epic:/TEST/canary/<stamp>, one job and
+    one attempt. The caller sets the canary identity (swf-monitor
+    scripts/submit-evgen-task.py)."""
+    cfg = spec.get('event_service')
+    if not cfg:
+        raise ValueError('an Event Service canary needs a production ES spec')
+    spec.update(exec=_command(spec, cfg, stamp=stamp), nJobs=1, maxAttempt=1, maxFailure=1)
     return spec
 
 

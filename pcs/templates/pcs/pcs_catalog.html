@@ -153,7 +153,7 @@
     function busy(on) { btn.disabled = on; btn.textContent = on ? 'Updating…' : label; }
     form.addEventListener('submit', async function (e) {
       e.preventDefault();
-      if (!confirm('Refresh the JLab Rucio output snapshot for the current campaign?')) return;
+      if (!(await swfDialog.confirm('Refresh the JLab Rucio output snapshot for the current campaign?'))) return;
       busy(true);
       const token = form.querySelector('[name=csrfmiddlewaretoken]').value;
       try {
@@ -169,14 +169,14 @@
         // Open the push stream ONLY now that the action is queued — never on
         // page load — so viewing the catalog pins no streaming worker.
         const es = new EventSource("{{ request.META.SCRIPT_NAME }}/api/messages/stream/?msg_types=rucio_snapshot_ready");
-        es.addEventListener('rucio_snapshot_ready', function (ev) {
+        es.addEventListener('rucio_snapshot_ready', async function (ev) {
           let d = {}; try { d = JSON.parse(ev.data); } catch (_) {}
-          if (d.ok === false) { es.close(); busy(false); alert('Rucio update failed: ' + (d.error || 'unknown error')); }
+          if (d.ok === false) { es.close(); busy(false); await swfDialog.alert('Rucio update failed: ' + (d.error || 'unknown error')); }
           else { window.location.reload(); }
         });
       } catch (err) {
         busy(false);
-        alert('Could not queue the Rucio update: ' + err.message);
+        await swfDialog.alert('Could not queue the Rucio update: ' + err.message);
       }
     });
   })();
@@ -193,7 +193,7 @@
     function busy(on) { btn.disabled = on; btn.textContent = on ? 'Updating…' : label; }
     form.addEventListener('submit', async function (e) {
       e.preventDefault();
-      if (!confirm('Assimilate the JLab Rucio EVGEN inventory into the catalog?')) return;
+      if (!(await swfDialog.confirm('Assimilate the JLab Rucio EVGEN inventory into the catalog?'))) return;
       busy(true);
       const token = form.querySelector('[name=csrfmiddlewaretoken]').value;
       try {
@@ -209,14 +209,14 @@
         // Open the push stream ONLY now that the action is queued — never on
         // page load — so viewing the catalog pins no streaming worker.
         const es = new EventSource("{{ request.META.SCRIPT_NAME }}/api/messages/stream/?msg_types=evgen_rucio_ready");
-        es.addEventListener('evgen_rucio_ready', function (ev) {
+        es.addEventListener('evgen_rucio_ready', async function (ev) {
           let d = {}; try { d = JSON.parse(ev.data); } catch (_) {}
-          if (d.ok === false) { es.close(); busy(false); alert('EVGEN update failed: ' + (d.error || 'unknown error')); }
+          if (d.ok === false) { es.close(); busy(false); await swfDialog.alert('EVGEN update failed: ' + (d.error || 'unknown error')); }
           else { window.location.reload(); }
         });
       } catch (err) {
         busy(false);
-        alert('Could not queue the EVGEN update: ' + err.message);
+        await swfDialog.alert('Could not queue the EVGEN update: ' + err.message);
       }
     });
   })();
@@ -231,7 +231,7 @@
     function busy(on) { btn.disabled = on; btn.textContent = on ? 'Updating…' : label; }
     form.addEventListener('submit', async function (e) {
       e.preventDefault();
-      if (!confirm('Rebuild questionnaire request links for the catalog?')) return;
+      if (!(await swfDialog.confirm('Rebuild questionnaire request links for the catalog?'))) return;
       busy(true);
       const token = form.querySelector('[name=csrfmiddlewaretoken]').value;
       try {
@@ -245,19 +245,19 @@
           throw new Error(m);
         }
         const es = new EventSource("{{ request.META.SCRIPT_NAME }}/api/messages/stream/?msg_types=questionnaire_match_ready");
-        es.addEventListener('questionnaire_match_ready', function (ev) {
+        es.addEventListener('questionnaire_match_ready', async function (ev) {
           let d = {}; try { d = JSON.parse(ev.data); } catch (_) {}
           if (d.ok === false) {
             es.close();
             busy(false);
-            alert('Request-link update failed: ' + (d.error || 'unknown error'));
+            await swfDialog.alert('Request-link update failed: ' + (d.error || 'unknown error'));
           } else {
             window.location.reload();
           }
         });
       } catch (err) {
         busy(false);
-        alert('Could not queue the request-link update: ' + err.message);
+        await swfDialog.alert('Could not queue the request-link update: ' + err.message);
       }
     });
   })();
@@ -273,7 +273,7 @@
     function busy(on) { btn.disabled = on; btn.textContent = on ? 'Updating…' : label; }
     form.addEventListener('submit', async function (e) {
       e.preventDefault();
-      if (!confirm('Re-import the default-datasets CSV into the catalog?')) return;
+      if (!(await swfDialog.confirm('Re-import the default-datasets CSV into the catalog?'))) return;
       busy(true);
       const token = form.querySelector('[name=csrfmiddlewaretoken]').value;
       try {
@@ -290,15 +290,15 @@
         // Open the push stream ONLY now that the import is queued — never on
         // page load — so viewing the catalog pins no streaming worker.
         const es = new EventSource("{{ request.META.SCRIPT_NAME }}/api/messages/stream/?msg_types=catalog_import_ready");
-        es.addEventListener('catalog_import_ready', function (ev) {
+        es.addEventListener('catalog_import_ready', async function (ev) {
           let d = {}; try { d = JSON.parse(ev.data); } catch (_) {}
           if (d.source !== 'csv') return;
-          if (d.ok === false) { es.close(); busy(false); alert('CSV import failed: ' + (d.error || 'unknown error')); }
+          if (d.ok === false) { es.close(); busy(false); await swfDialog.alert('CSV import failed: ' + (d.error || 'unknown error')); }
           else { window.location.reload(); }
         });
       } catch (err) {
         busy(false);
-        alert('Could not queue the CSV import: ' + err.message);
+        await swfDialog.alert('Could not queue the CSV import: ' + err.message);
       }
     });
   })();
@@ -379,37 +379,37 @@
           throw new Error(m);
         }
         es = new EventSource("{{ request.META.SCRIPT_NAME }}/api/messages/stream/?msg_types=campaign_progress_ready");
-        streamTimer = setTimeout(function() {
+        streamTimer = setTimeout(async function() {
           closeStream();
           refreshInFlight = false;
           busy(false);
           if (statusEl) statusEl.textContent = 'Refresh still pending.';
-          if (!auto) alert('Progress refresh did not finish within 6 minutes.');
+          if (!auto) await swfDialog.alert('Progress refresh did not finish within 6 minutes.');
         }, REFRESH_STREAM_TIMEOUT_MS);
-        es.addEventListener('campaign_progress_ready', function (ev) {
+        es.addEventListener('campaign_progress_ready', async function (ev) {
           let d = {}; try { d = JSON.parse(ev.data); } catch (_) {}
           if (d.ok === false) {
             closeStream();
             refreshInFlight = false;
             busy(false);
-            if (!auto) alert('Progress refresh failed: ' + (d.error || 'unknown error'));
+            if (!auto) await swfDialog.alert('Progress refresh failed: ' + (d.error || 'unknown error'));
           } else {
             closeStream();
             window.location.reload();
           }
         });
-        es.onerror = function() {
+        es.onerror = async function() {
           closeStream();
           refreshInFlight = false;
           busy(false);
           if (statusEl) statusEl.textContent = 'Refresh stream closed.';
-          if (!auto) alert('Progress refresh stream closed before completion.');
+          if (!auto) await swfDialog.alert('Progress refresh stream closed before completion.');
         };
       } catch (err) {
         closeStream();
         refreshInFlight = false;
         busy(false);
-        if (!auto) alert('Could not queue the progress refresh: ' + err.message);
+        if (!auto) await swfDialog.alert('Could not queue the progress refresh: ' + err.message);
       }
     }
     form.addEventListener('submit', function (e) {
@@ -442,7 +442,7 @@
       {% csrf_token %}
       <input type="hidden" name="name" value="{{ offer.name }}">
       <button type="submit" class="btn btn-sm btn-success"
-              onclick="return confirm('Make {{ offer.name }} current? {{ offer.note }}');">
+              data-swf-confirm="Make {{ offer.name }} current? {{ offer.note }}" data-swf-confirm-ok="Make current">
         Make {{ offer.name }} current</button>
     </form>
     {% else %}
@@ -470,7 +470,7 @@
               <input type="hidden" name="name" value="{{ r.version }}">
               <button type="submit" class="btn btn-sm btn-success py-0 px-2 ms-1"
                       title="Rename PCS current campaign to {{ r.version }} and pull its Rucio snapshot in one click"
-                      onclick="return confirm('Switch PCS current to {{ r.version }} and refresh snapshot?');">Make current</button>
+                      data-swf-confirm="Switch PCS current to {{ r.version }} and refresh snapshot?" data-swf-confirm-ok="Make current">Make current</button>
             </form>
             {% else %}
             <button type="button" class="btn btn-sm btn-success py-0 px-2 ms-1" disabled

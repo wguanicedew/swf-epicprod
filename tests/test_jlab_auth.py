@@ -37,6 +37,7 @@ class DoorAccessTest(unittest.TestCase):
 
     def test_jlab_scope_is_the_path_less_the_rse_oidc_base_path(self):
         for path, scope in (('//volatile/eic/EPIC//RECO/f.root', '/eic/EPIC/RECO/f.root'),
+                            ('//cache/eic/EPIC//EVGEN/f.root', '/eic/EPIC/EVGEN/f.root'),
                             ('/work/eic3/EPIC/eic/LOG/t/log.tgz', '/eic/LOG/t/log.tgz'),
                             ('/other/f', '/other/f')):
             with mock.patch.object(jlab_auth, 'panda_token', return_value='tok') as token:
@@ -45,10 +46,18 @@ class DoorAccessTest(unittest.TestCase):
             token.assert_called_once_with('storage', audience='dtn-rucio.jlab.org',
                                           scope=f'storage.read:{scope}')
 
+    def test_lancaster_scope_is_the_path_less_the_rse_oidc_base_path(self):
+        with mock.patch.object(jlab_auth, 'panda_token', return_value='tok') as token:
+            url, _env, how = jlab_auth.door_access(
+                'root://xgate.hec.lancs.ac.uk:1094', '//cephfs/grid/epic//RECO/f.root')
+        self.assertEqual((url, how), ('roots://xgate.hec.lancs.ac.uk:1094', 'token'))
+        token.assert_called_once_with('storage', audience='xgate.hec.lancs.ac.uk',
+                                      scope='storage.read:/epic/RECO/f.root')
+
     def test_other_door_gets_the_proxy(self):
-        url, env, how = jlab_auth.door_access('root://xgate.hec.lancs.ac.uk:1094', '/cephfs/x',
+        url, env, how = jlab_auth.door_access('root://other.example.org:1094', '/data/x',
                                               proxy='/eicprod')
-        self.assertEqual((url, how), ('root://xgate.hec.lancs.ac.uk:1094', 'x509'))
+        self.assertEqual((url, how), ('root://other.example.org:1094', 'x509'))
         self.assertEqual(env['X509_USER_PROXY'], '/eicprod')
         self.assertNotIn('BEARER_TOKEN', env)
 

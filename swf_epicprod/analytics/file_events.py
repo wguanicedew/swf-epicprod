@@ -21,7 +21,12 @@ tape-only classes of dormant, fully delivered sources derive from the
 catalog (``catalog-derived``, recomputed every run). The daily record
 builder (analytics/delivery_daily.py) joins the store at build time.
 Reruns re-attempt unanchored classes and newly arrived files only, so
-the nightly pass costs a few file opens at most.
+the nightly pass costs a few file opens at most, and its bulk metadata
+read covers only the files without a final count (reported or measured):
+a final row is never rewritten, so re-reading its file served nothing, and
+on 2026-12-05 the re-read of 3.1 million files took 50 of the run's 55
+minutes against a 60-minute limit (Torre Wenaus's approval on Poke,
+2026-12-06).
 
 Above them all, ``reported``: the count the job itself wrote on the
 file DID at registration, Rucio's ``events`` attribute, which the
@@ -228,10 +233,12 @@ def delivered_names(get, wanted, log=print):
     return kept, unattached
 
 
-def collect_inventory(campaigns):
+def collect_inventory(campaigns, skip=frozenset()):
     """{location: [(name, campaign, bytes, created, reported)]} for
     delivered files of the target campaigns; ``reported`` is the
-    file's own event count on its DID (Rucio ``events``), or None."""
+    file's own event count on its DID (Rucio ``events``), or None.
+    Files named in ``skip`` (those with a final count) are not read
+    and not listed."""
     from pcs.services import _ndjson, campaign_family
 
     names = []
@@ -255,7 +262,9 @@ def collect_inventory(campaigns):
         f'(failed uploads) left out')
 
     by_location = {}
-    ordered = sorted(wanted)
+    ordered = sorted(n for n in wanted if n not in skip)
+    log(f'inventory: {len(wanted) - len(ordered)} files with a final count '
+        f'not read, {len(ordered)} read')
     for start in range(0, len(ordered), BULK_CHUNK):
         chunk = ordered[start:start + BULK_CHUNK]
         for row in rucio_post('/dids/bulkmeta',
@@ -426,8 +435,19 @@ def measure_file_events(campaigns=None, *, db_path=DEFAULT_DB, workers=6,
         "SELECT name FROM file_events WHERE events IS NOT NULL"
         " AND provenance IN ('reported', 'measured')")}
     log(f'store: {len(have)} files with reported/measured/sampled events, {len(final)} final')
+    # Files with a final count are not read again, so a location's latest
+    # activity takes them from the store: the time each was recorded,
+    # which is no earlier than its arrival.
+    final_seen = {}
+    for location, seen in db.execute(
+            "SELECT location, max(measured_at) FROM file_events WHERE events IS NOT NULL"
+            " AND provenance IN ('reported', 'measured') GROUP BY location"):
+        try:
+            final_seen[location] = dt.datetime.fromisoformat(seen)
+        except (TypeError, ValueError):
+            pass
 
-    by_location = collect_inventory(campaigns)
+    by_location = collect_inventory(campaigns, skip=final)
 
     def created_at(entry):
         # Rucio's created_at is RFC 1123 text ('Mon, 21 Sep 2026 21:43:26
@@ -437,11 +457,14 @@ def measure_file_events(campaigns=None, *, db_path=DEFAULT_DB, workers=6,
         except (TypeError, ValueError):
             return dt.datetime.min
 
+    def latest_activity(location):
+        times = [created_at(e) for e in by_location[location]]
+        if location in final_seen:
+            times.append(final_seen[location])
+        return max(times, default=dt.datetime.min)
+
     # Newest activity first: current production gains coverage first.
-    locations = sorted(
-        by_location,
-        key=lambda loc: max(created_at(e) for e in by_location[loc]),
-        reverse=True)
+    locations = sorted(by_location, key=latest_activity, reverse=True)
     if max_locations:
         locations = locations[:max_locations]
 
@@ -524,13 +547,7 @@ def measure_file_events(campaigns=None, *, db_path=DEFAULT_DB, workers=6,
                 # derivation applies only where arrivals have stopped —
                 # an active location must wait for a readable replica
                 # or its completion.
-                def _created(entry):
-                    try:
-                        return dt.datetime.strptime(
-                            entry[3], '%a, %d %b %Y %H:%M:%S %Z')
-                    except (ValueError, TypeError):
-                        return dt.datetime.min
-                newest = max(_created(e) for e in by_location[location])
+                newest = latest_activity(location)
                 dormant = (dt.datetime.utcnow() - newest
                            > dt.timedelta(days=3))
                 rows = catalog_rows(location) if dormant else None

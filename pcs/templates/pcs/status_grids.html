@@ -16,6 +16,8 @@
   .sg-grid th.sg-beam, .sg-grid td.sg-beam { min-width: 6rem; font-weight: 600; }
   .sg-grid td.sg-cell a { color: #111; text-decoration: none; display: block; }
   .sg-grid td.sg-cell a:hover { text-decoration: underline; }
+  /* The cell a link from another page asked for (pc=). */
+  .sg-grid td.sg-focus { outline: 3px solid #0d6efd; outline-offset: -3px; }
   .sg-num { text-align: right; }
   .sg-sub { display: block; font-size: 0.95rem; color: #333; }
   /* The summary's list: a long family name wraps, the samples get the room. */
@@ -43,7 +45,7 @@
 
   <div class="swf-page-tabs sg-noprint">
     {% for c in campaigns %}
-    <a href="?campaign={{ c }}" {% if c == campaign %}class="active"{% endif %}>Campaign {{ c }}</a>
+    <a href="?campaign={{ c }}{% if user_view %}&amp;user_view=1{% endif %}" {% if c == campaign %}class="active"{% endif %}>Campaign {{ c }}</a>
     {% endfor %}
   </div>
 
@@ -51,9 +53,9 @@
 
   {% if value %}
   <div class="swf-page-tabs sg-noprint">
-    <a href="?campaign={{ campaign }}" {% if level == 'summary' %}class="active"{% endif %}>Summary</a>
+    <a href="?campaign={{ campaign }}{% if user_view %}&amp;user_view=1{% endif %}" {% if level == 'summary' %}class="active"{% endif %}>Summary</a>
     {% for a in areas %}
-    <a href="?campaign={{ campaign }}&area={{ a.area|urlencode }}" {% if a.area == area %}class="active"{% endif %}>{{ a.area }}</a>
+    <a href="?campaign={{ campaign }}&area={{ a.area|urlencode }}{% if user_view %}&amp;user_view=1{% endif %}" {% if a.area == area %}class="active"{% endif %}>{{ a.area }}</a>
     {% endfor %}
   </div>
 
@@ -67,7 +69,7 @@
     <strong>{{ counts.missing }}</strong> missing: asked for, input not registered.
     {{ counts.delivered_label }} events delivered{% if counts.target_label %} against {{ counts.target_label }} targeted{% endif %}.
     Built <span data-relative-time="{{ built_at }}">{{ built_at }}</span>
-    <a href="?campaign={{ campaign }}&refresh=1" class="swf-update-btn sg-noprint">Update</a>
+    <a href="?campaign={{ campaign }}&refresh=1{% if user_view %}&amp;user_view=1{% endif %}" class="swf-update-btn sg-noprint">Update</a>
   </p>
   <p class="sg-legend">
     <span class="sg-complete">complete</span>
@@ -91,7 +93,7 @@
     <tbody>
       {% for a in areas %}
       <tr>
-        <td><a href="?campaign={{ campaign }}&area={{ a.area|urlencode }}">{{ a.area }}</a></td>
+        <td><a href="?campaign={{ campaign }}&area={{ a.area|urlencode }}{% if user_view %}&amp;user_view=1{% endif %}">{{ a.area }}</a></td>
         <td class="sg-num">{{ a.families }}</td>
         <td class="sg-num">{{ a.samples }}</td>
         <td class="sg-num">{{ a.complete }}</td>
@@ -110,13 +112,13 @@
     The families with samples the campaign asks for that are not registered, or
     registered and not yet produced, each as its grid, by physics area. Cells read
     delivered / target events on the latest edition delivered, which they name;
-    a cell opens the configuration's data page.
+    a cell with events delivered opens the datasets and files they were counted from.
   </p>
   {% if attention %}
   {% for g in attention %}
   {% ifchanged g.area %}<h3 class="sg-area">{{ g.area }}</h3>{% endifchanged %}
   <div class="sg-grid-wrap">
-    <div class="sg-family"><a href="?campaign={{ campaign }}&family={{ g.family|urlencode }}">{{ g.family }}</a></div>
+    <div class="sg-family"><a href="?campaign={{ campaign }}&family={{ g.family|urlencode }}{% if user_view %}&amp;user_view=1{% endif %}">{{ g.family }}</a></div>
     <p class="sg-line">{{ g.counts.samples }} samples: {{ g.counts.complete }} complete, {{ g.counts.partial }} below target or without one, {{ g.counts.registered }} registered and not produced, {{ g.counts.missing }} missing.</p>
     {% include 'pcs/_status_grid.html' with grid=g %}
   </div>
@@ -132,7 +134,7 @@
       reach no EVGEN path: no EVGEN-stage record, produced output or request names one.</summary>
     <ul>
       {% for u in value.unplaced %}
-      <li><a href="{% url 'pcs:pcs_edition_data' name=u.edition %}">{{ u.pc }}: {{ u.edition }}</a></li>
+      <li><a href="{% url 'pcs:pcs_edition_data' name=u.edition %}{% if user_view %}?user_view=1{% endif %}">{{ u.pc }}: {{ u.edition }}</a></li>
       {% endfor %}
     </ul>
   </details>
@@ -153,7 +155,7 @@
   <p class="sg-bar sg-noprint">
     <strong>Show:</strong>
     {% for key, label in show_choices.items %}
-    <a href="?campaign={{ campaign }}&area={{ area|urlencode }}&show={{ key }}" {% if key == show %}class="sg-active"{% endif %}>{{ label }}</a>
+    <a href="?campaign={{ campaign }}&area={{ area|urlencode }}&show={{ key }}{% if user_view %}&amp;user_view=1{% endif %}" {% if key == show %}class="sg-active"{% endif %}>{{ label }}</a>
     {% endfor %}
     ({{ families|length }} shown)
   </p>
@@ -167,7 +169,7 @@
   </p>
   {% for g in families %}
   <div class="sg-grid-wrap">
-    <div class="sg-family"><a href="?campaign={{ campaign }}&family={{ g.family|urlencode }}">{{ g.family }}</a></div>
+    <div class="sg-family"><a href="?campaign={{ campaign }}&family={{ g.family|urlencode }}{% if user_view %}&amp;user_view=1{% endif %}">{{ g.family }}</a></div>
     <p class="sg-line">{{ g.counts.samples }} samples: {{ g.counts.complete }} complete, {{ g.counts.partial }} below target or without one, {{ g.counts.registered }} registered and not produced, {{ g.counts.missing }} missing.{% if g.counts.delivered %} {{ g.counts.delivered_label }} events delivered{% if g.counts.target_label %} against {{ g.counts.target_label }} targeted{% endif %}.{% endif %}</p>
     {% include 'pcs/_status_grid.html' with grid=g %}
   </div>
@@ -178,8 +180,8 @@
 
   {% else %}
   <p class="sg-noprint">
-    <a href="?campaign={{ campaign }}">Summary</a> ·
-    <a href="?campaign={{ campaign }}&area={{ area|urlencode }}">All {{ area }} families</a>
+    <a href="?campaign={{ campaign }}{% if user_view %}&amp;user_view=1{% endif %}">Summary</a> ·
+    <a href="?campaign={{ campaign }}&area={{ area|urlencode }}{% if user_view %}&amp;user_view=1{% endif %}">All {{ area }} families</a>
   </p>
   <div class="sg-grid-wrap">
     <div class="sg-family">{{ grid.family }}</div>
@@ -201,9 +203,10 @@
     <p>
       Cells read delivered / target events on the latest edition delivered, which
       they name; events on earlier editions are not counted. "Input not registered" marks a sample
-      delivered from an EVGEN input that is not in JLab Rucio. A cell opens the
-      configuration's data page, or the sample on the EVGEN inputs page when the
-      campaign has no configuration for it.
+      delivered from an EVGEN input that is not in JLab Rucio. A cell with events
+      delivered opens the Rucio datasets and files they were counted from; another
+      cell opens the configuration's data page, or the sample on the EVGEN inputs
+      page when the campaign has no configuration for it.
     </p>
     {% include 'pcs/_status_grid.html' with grid=grid %}
   </div>

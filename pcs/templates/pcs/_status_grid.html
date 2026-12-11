@@ -12,9 +12,9 @@
           <td class="sg-beam" data-order="{{ forloop.counter }}">{{ row.beam }}</td>
           {% for cell in row.cells %}
           {% if cell %}
-          <td class="sg-cell sg-{{ cell.state }}" data-order="{{ cell.delivered|default:0 }}"
+          <td class="sg-cell sg-{{ cell.state }}{% if focus_pc and cell.pc == focus_pc %} sg-focus{% endif %}" data-order="{{ cell.delivered|default:0 }}"
               title="{{ cell.path }}{% if cell.pc %} ({{ cell.pc }}){% endif %}{% if cell.in_flight %}, in production{% endif %}">
-            <a href="{% if cell.edition %}{% url 'pcs:pcs_edition_data' name=cell.edition %}{% else %}{% url 'pcs:evgen_inputs' %}?q={{ cell.path|cut:'/EVGEN/'|urlencode }}{% endif %}">{{ cell.label }}{% if cell.delivered_edition %}<span class="sg-sub">{{ cell.delivered_edition }}</span>{% endif %}{% if not cell.registered and cell.state != 'missing' %}<span class="sg-sub">input not registered</span>{% endif %}{% if cell.in_flight %}<span class="sg-sub">in production</span>{% endif %}</a>
+            <a href="{% if cell.pc and cell.delivered and cell.delivered_edition %}{% url 'pcs:status_grid_basis' %}?campaign={{ campaign|urlencode }}&pc={{ cell.pc|urlencode }}&edition={{ cell.delivered_edition|urlencode }}{% if cell.edition %}&name={{ cell.edition|urlencode }}{% endif %}{% elif cell.edition %}{% url 'pcs:pcs_edition_data' name=cell.edition %}{% else %}{% url 'pcs:evgen_inputs' %}?q={{ cell.path|cut:'/EVGEN/'|urlencode }}{% endif %}{% if user_view %}{% if cell.pc and cell.delivered and cell.delivered_edition or not cell.edition %}&amp;{% else %}?{% endif %}user_view=1{% endif %}">{{ cell.label }}{% if cell.delivered_edition %}<span class="sg-sub">{{ cell.delivered_edition }}</span>{% endif %}{% if not cell.registered and cell.state != 'missing' %}<span class="sg-sub">input not registered</span>{% endif %}{% if cell.in_flight %}<span class="sg-sub">in production</span>{% endif %}</a>
           </td>
           {% else %}
           <td class="sg-empty" data-order="-1"></td>

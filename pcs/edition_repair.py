@@ -8,9 +8,13 @@ named configurations, so Dataset.save -> ensure_physics_config binds each
 to the configuration its corrected identity names, and then supersedes
 each old configuration with the one its editions all moved to. Names,
 source DIDs, targets and request/task links stay on the edition rows,
-which are not otherwise changed.
+which are not otherwise changed. A moving configuration's requestors are
+carried to its target through the requestor setter, recorded in the
+target's requestor history; the old configuration keeps its own. Any
+other configuration metadata refuses the plan.
 
-``plan_rebind`` reads only; ``classify`` and ``plan_problems`` are pure;
+``plan_rebind`` reads only; ``classify``, ``plan_problems`` and
+``carried_requestors`` are pure;
 ``apply_rebind`` plans again and writes, in one transaction, only a plan
 in which every configuration moves whole.
 
@@ -23,6 +27,15 @@ FOR KEY SHARE on the referenced row) and blocks concurrent requestor,
 metadata or lifecycle changes until commit. Existing targets are locked
 and checked again after planning, and no edition may remain on an old
 configuration when it is superseded.
+
+A sample that no longer separates anything is cleared first, and not by
+a save (``plan_clear_sample``, ``apply_clear_sample``). A save would bind
+each edition to the configuration of its new identity there and then,
+leaving the old configuration with no editions, which the rebind refuses
+and so could never supersede. The clear is a direct update of the sample
+and of the composed name that carries it; the configuration binding is
+left for the rebind, which then finds every edition where it was and
+names unchanged.
 """
 
 #: Per old configuration, what a resave would do to its editions.
@@ -59,9 +72,10 @@ def plan_problems(plan, expect_editions=None):
             problems.append(f"{label}: {entry['outcome']}, not one whole move")
         if entry['lifecycle'] != 'active':
             problems.append(f"{label}: lifecycle {entry['lifecycle']}, not active")
-        if entry['requestors'] or entry['metadata']:
-            problems.append(f'{label}: carries requestors or metadata; '
-                            'move them through the services setters first')
+        other = sorted(set(entry['metadata']) - {'requestors'})
+        if other:
+            problems.append(f"{label}: carries metadata {', '.join(other)}; "
+                            'move it through the services setters first')
         target = entry['target']
         if target and target['lifecycle'] not in ('', 'active'):
             problems.append(f"{label}: target {target['label']} is "
@@ -70,6 +84,23 @@ def plan_problems(plan, expect_editions=None):
     if expect_editions is not None and total != expect_editions:
         problems.append(f'{total} editions bound, {expect_editions} expected')
     return problems
+
+
+def carried_requestors(plan, current):
+    """The requestors each target takes from the configurations moving to
+    it: its own (``current``, by target key) followed by theirs, each label
+    once. Returns {target key: labels} for the targets whose list changes."""
+    carried = {}
+    for entry in plan:
+        if not entry['target'] or not entry['requestors']:
+            continue
+        key = entry['target']['key']
+        labels = carried.setdefault(key, list(current.get(key) or []))
+        for label in entry['requestors']:
+            if label not in labels:
+                labels.append(label)
+    return {key: labels for key, labels in carried.items()
+            if labels != list(current.get(key) or [])}
 
 
 def plan_rebind(pc_labels):
@@ -150,8 +181,8 @@ def lock_targets(plan):
 
 def apply_rebind(pc_labels, *, actor, reason, expect_editions):
     """Lock the scope, plan again under the locks, then resave every
-    planned edition and supersede each old configuration with its target,
-    all in one transaction. Refuses (nothing written) when plan_problems
+    planned edition, supersede each old configuration with its target and
+    carry its requestors there, all in one transaction. Refuses (nothing written) when plan_problems
     or lock_targets report a problem, an edition does not bind as planned,
     or an edition is left on an old configuration. Returns
     (plan, {old label: new label})."""
@@ -192,4 +223,107 @@ def apply_rebind(pc_labels, *, actor, reason, expect_editions):
             set_lifecycle(old, 'superseded', reason=reason, changed_by=actor,
                           replacement=new)
             moved[old.label] = new.label
+        targets = {pc.config_key: pc for pc in PhysicsConfig.objects.select_for_update()
+                   .filter(config_key__in={e['target']['key'] for e in plan})
+                   .order_by('pk')}
+        carried = carried_requestors(
+            plan, {key: pc.requestors for key, pc in targets.items()})
+        if carried:
+            from .services import ServiceError, physics_config_requestors_set
+            try:
+                physics_config_requestors_set(
+                    [{'config': targets[key].label, 'requestors': labels}
+                     for key, labels in carried.items()],
+                    f'carried from the configuration this one supersedes: {reason}',
+                    changed_by=actor)
+            except ServiceError as e:
+                raise ValidationError(f'requestors not carried: {e}')
     return plan, moved
+
+
+def plan_clear_sample(pks):
+    """What clearing the sample of the named editions would change,
+    without writing. One entry per edition, in primary-key order: its
+    sample, its name now and without the sample, and why it may not be
+    cleared (``problems``, text lines; empty when it may)."""
+    from .models import Dataset
+
+    pks = sorted(set(pks))
+    rows = {ds.pk: ds for ds in
+            Dataset.objects.filter(pk__in=pks)
+            .select_related('physics_tag', 'evgen_tag', 'simu_tag', 'reco_tag',
+                            'background_tag', 'physics_config', 'campaign')}
+    plan = []
+    taken = {}
+    for pk in pks:
+        ds = rows.get(pk)
+        if ds is None:
+            plan.append({'pk': pk, 'problems': ['no such edition']})
+            continue
+        sample = ds.sample_name
+        name = ds.composed_name
+        ds.sample_name = ''
+        new_name = ds.build_dataset_name()
+        ds.sample_name = sample
+        problems = []
+        if not sample:
+            problems.append('carries no sample')
+        if name != ds.build_dataset_name():
+            problems.append(f'stored name {name} is not the name its tags compose')
+        if Dataset.objects.filter(dataset_name=ds.dataset_name).exclude(pk=pk).exists():
+            problems.append('has block rows; they share the name and are not handled')
+        holder = (Dataset.objects.filter(composed_name=new_name)
+                  .exclude(pk__in=pks).order_by('pk').first())
+        if holder is not None:
+            problems.append(f'{new_name} is already edition {holder.pk}')
+        if new_name in taken:
+            problems.append(f'{new_name} would also be edition {taken[new_name]}')
+        taken.setdefault(new_name, pk)
+        plan.append({
+            'pk': pk, 'sample': sample, 'composed_name': name, 'new_name': new_name,
+            'campaign': ds.campaign.name if ds.campaign_id else '',
+            'pc': ds.physics_config.label if ds.physics_config_id else '',
+            'problems': problems,
+        })
+    return plan
+
+
+def apply_clear_sample(pks, *, actor, reason):
+    """Clear the sample of the named editions by direct update, in one
+    transaction: the sample, the composed name without it, and the change
+    in ``metadata['rebind']``, so the former name still resolves. No
+    edition is saved, so each stays bound to the configuration it was on.
+    A request anchored on a former name follows it. Refuses (nothing
+    written) when any edition's plan has a problem. Returns the plan."""
+    from django.core.exceptions import ValidationError
+    from django.utils import timezone
+    from .models import Dataset, ProdRequest
+    from .permanence import identity_change
+
+    if not actor or not reason:
+        raise ValidationError('An acting person and a reason are required.')
+    with identity_change(actor, reason):
+        list(Dataset.objects.select_for_update().filter(pk__in=list(pks))
+             .order_by('pk').values_list('pk', flat=True))
+        plan = plan_clear_sample(pks)
+        problems = [f"edition {entry['pk']}: {line}"
+                    for entry in plan for line in entry['problems']]
+        if problems:
+            raise ValidationError(problems)
+        now = timezone.now().isoformat(timespec='seconds')
+        for entry in plan:
+            ds = Dataset.objects.get(pk=entry['pk'])
+            history = list((ds.metadata or {}).get('rebind') or [])
+            history.append({'from': {'sample': entry['sample']}, 'to': {'sample': ''},
+                            'name_before': entry['composed_name'], 'by': actor,
+                            'at': now, 'reason': reason})
+            Dataset.objects.filter(pk=ds.pk).update(
+                sample_name='', composed_name=entry['new_name'],
+                metadata=dict(ds.metadata or {}, rebind=history))
+            for req in ProdRequest.objects.filter(
+                    data__physics_config_anchor=entry['composed_name']):
+                data = dict(req.data or {})
+                data['physics_config_anchor'] = entry['new_name']
+                req.data = data
+                req.save(update_fields=['data'])
+    return plan

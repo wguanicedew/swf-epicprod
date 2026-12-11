@@ -132,13 +132,13 @@ QUOTA_PROBE = ('for u in xin wguan; do echo "== $u"; lfs quota -h -u $u /pscratc
 
 
 def missing(client, files):
-    """The staged files (``evgen_es.stage``) not at NERSC at their catalog size."""
-    out = []
-    for f in files:
-        there = client.stat(f'{CFS_DIR}/{f["lfn"]}')
-        if there is None or int(there['size']) != int(f['bytes']):
-            out.append(f)
-    return out
+    """The staged files (``evgen_es.stage``) not at NERSC at their catalog
+    size, read from one listing of the staging directory. A call per file
+    took about 4 s each, so a task of 50 files held the pressure front's
+    cycle past its limit (2026-11-29, docs/NERSC_PERLMUTTER.md)."""
+    sizes = {os.path.basename(e['name']): int(e['size'])
+             for e in client.ls(CFS_DIR) if e.get('type') == 'f'}
+    return [f for f in files if sizes.get(f['lfn']) != int(f['bytes'])]
 
 
 # A transfer node (probe 2026-10-28, login20) has CVMFS but no xrdcp of its

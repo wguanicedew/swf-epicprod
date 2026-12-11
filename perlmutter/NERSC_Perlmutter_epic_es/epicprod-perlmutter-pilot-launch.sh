@@ -10,9 +10,9 @@ PQ=${1:?panda queue}
 ACCESS_POINT=${2:?harvester access point}
 HARVESTER_DIR=/global/common/software/m3763/panda-harvester
 QUEUE_URL=https://raw.githubusercontent.com/BNLNPPS/swf-epicprod/main/perlmutter/$PQ
-RUNTIME_URL=https://epic-devcloud-stageout.s3.us-east-1.amazonaws.com/pilot/native-runtime-perlmutter-es-batch-6d241be.tar.gz
-RUNTIME_SHA256=63839e30ab7ed58723c6b0f96b31b8ac3e3b3316e847629261ce125fc5040dc7
-PILOT_SHA256=6643a07455fc667e99ba85b7dab788f4a74a61e46e00cd2703f318c4b85ec1c3
+RUNTIME_URL=https://epic-devcloud-stageout.s3.us-east-1.amazonaws.com/pilot/native-runtime-perlmutter-es-batch-dcefc42.tar.gz
+RUNTIME_SHA256=62efdbe73f7f22314a2a8b36213d8be69c2b883182c46edd499a5dfa2103f317
+PILOT_SHA256=7a0785c0afe4a894498fba77bdd529f549af6fc02d4850a0ad9edc87f93eb9e5
 ES_CHANNEL_URL=https://epic-devcloud-stageout.s3.us-east-1.amazonaws.com/pilot/es-channel-py313-debian13.tar.gz
 ES_CHANNEL_SHA256=0993145fb66b52fc759fafe01bd5cef80ead0f3fb47d721feae6aa2a61a0d0ae
 IMAGE=/cvmfs/singularity.opensciencegrid.org/eicweb/eic_xl:26.07.3-stable
@@ -31,18 +31,25 @@ mkdir -p "$WORKDIR" && cd "$WORKDIR" || { log "cannot enter $WORKDIR"; exit 1; }
 
 # OURS: the job's work tree readable to production operations' IRI account,
 # so its logs are read while it runs (Torre Wenaus, 2026-10-28: "we NEED to
-# be able to see the logs"). Traverse only on this account's directories
-# above it, read below it, and a default ACL so what the job writes later is
-# readable too. A file made private (the proxy copy, mode 600) stays private:
-# its ACL mask follows its mode. A failure is said and never stops a launch.
+# be able to see the logs"). Read below it, with a default ACL so what the job
+# writes later is readable too; read on the directories from it up to the
+# queue's work directory (the batch job's, the worker's, the queue's), so the
+# queue's workers and their jobs can be listed; traverse only on this
+# account's directories above that. A file made private (the proxy copy,
+# mode 600) stays private: its ACL mask follows its mode. A failure is said
+# and never stops a launch.
 READER=wguan
 share_workdir() {
-    local d
+    local d queue_dir
     command -v setfacl >/dev/null || { echo "no setfacl"; return 1; }
     setfacl -m "u:$READER:rX" "$WORKDIR" && setfacl -d -m "u:$READER:rX" "$WORKDIR" || return 1
+    queue_dir=$(dirname "$ACCESS_POINT")
     d=$(dirname "$WORKDIR")
     while [ -O "$d" ]; do
-        setfacl -m "u:$READER:x" "$d" || return 1
+        case $d/ in
+            "$queue_dir"/*) setfacl -m "u:$READER:rx" "$d" || return 1 ;;
+            *) setfacl -m "u:$READER:x" "$d" || return 1 ;;
+        esac
         d=$(dirname "$d")
     done
 }
@@ -58,8 +65,30 @@ share_workdir() {
 # changes nothing else.
 LAUNCH_LOG=$WORKDIR/launch.out
 LAUNCH_PUBLISH_DIR=/global/cfs/cdirs/m3763/www/panda/jobs/$PQ/launch/${HARVESTER_WORKER_ID:-noworker}
+# OURS: what this launch made on the node goes when it ends, however it ends:
+# the log copy's last pass first (start_log_mirror), then the files, then the
+# emptied directories, inside the directories this launcher made and nowhere
+# else. A symbolic link is removed as a link; what it names stays.
+RUN_DIR= UNPACK_DIR= MIRROR_PID=
+finish_node() {
+    local d
+    if [[ -n $MIRROR_PID ]]; then
+        kill -TERM "$MIRROR_PID" 2>/dev/null
+        wait "$MIRROR_PID" 2>/dev/null
+        MIRROR_PID=
+    fi
+    cd "$WORKDIR" 2>/dev/null
+    for d in "$UNPACK_DIR" "$RUN_DIR"; do
+        [[ $d == /tmp/epicprod-native.* || $d == /tmp/epicprod-pilot.* ]] && [[ -d $d ]] || continue
+        find "$d" ! -type d -exec rm -- {} + 2>/dev/null
+        find "$d" -depth -type d -exec rmdir -- {} + 2>/dev/null
+        [[ -e $d ]] && log "node-local files not all removed from $d"
+    done
+    UNPACK_DIR= RUN_DIR=
+}
 publish_launch_log() {
     local rc=$?
+    finish_node
     log "launch exiting with code $rc"
     if [[ ${SLURM_PROCID:-0} -lt 4 ]]; then
         sleep 1   # let tee write the last lines before the copy
@@ -192,6 +221,25 @@ PY
 )
 if [[ -n "$EXCLUDED" ]]; then log "node guard excludes this node: $EXCLUDED; no pilot started"; exit 0; fi
 
+# OURS: the pilot works in the node's memory, not on /pscratch
+# (docs/NERSC_PERLMUTTER.md, The launcher and the direct pilot). Its runtime,
+# its job directory with the payload's sandbox and logs, its log archive and
+# its end-of-job cleanup are all file operations, and the speed of /pscratch
+# varies: from 3 December 2026 creating files there took minutes. The worker
+# directory keeps this launch's record and a copy of the logs, appended once
+# a minute (start_log_mirror), where they are read while the job runs (Torre
+# Wenaus, 2026-10-28: "we NEED to be able to see the logs"). Without a node
+# directory the pilot works in the worker directory as before.
+RUN_DIR=$WORKDIR
+NODE_DIR=$(mktemp -d /tmp/epicprod-pilot.XXXXXX 2>/dev/null) || NODE_DIR=
+if [[ -n $NODE_DIR ]] && cd "$NODE_DIR"; then
+    RUN_DIR=$NODE_DIR
+    log "pilot works on the node in $RUN_DIR ($(df -PhT /tmp 2>/dev/null | awk 'NR == 2 {print $2 ", " $5 " free of " $3}'))"
+else
+    [[ -n $NODE_DIR ]] && rmdir "$NODE_DIR" 2>/dev/null
+    log "no node-local directory for the pilot; it works in $WORKDIR"
+fi
+
 # Stage the bounded Perlmutter batch runtime. Perlmutter compute nodes
 # cannot read eic.opensciencegrid.org, so immutable HTTPS objects carry it and
 # the matching Python 3.13 ES channel. Fail closed; never fall back to ALRB or
@@ -234,13 +282,26 @@ umask 077
 cp "$HARVESTER_DIR/globus/harvesterproxy" harvesterproxy \
     && chmod 600 harvesterproxy \
     || { log 'Harvester proxy unavailable; no pilot started'; exit 67; }
-export X509_USER_PROXY=$WORKDIR/harvesterproxy
+export X509_USER_PROXY=$RUN_DIR/harvesterproxy
 export EPICPROD_NATIVE_PROXY=harvesterproxy
 export EPICPROD_NATIVE_BATCH=1
-export EPICPROD_NATIVE_ASSETS=$WORKDIR/native-runtime
+export EPICPROD_NATIVE_ASSETS=$RUN_DIR/native-runtime
 export EPICPROD_NATIVE_ARCHIVE=pilot3-native.tar.gz
 export EPICPROD_NATIVE_IMAGE=$IMAGE
-export EPICPROD_ES_CHANNEL=$WORKDIR/es-channel
+# OURS: the pilot's certificates and code, about 1,700 small files, unpacked on
+# the node's own /tmp and linked into the work tree (docs/NERSC_PERLMUTTER.md,
+# The launcher and the direct pilot): creating them on /pscratch took 13 to 44
+# minutes from 3 December 2026. Removed when the pilot ends. Without the
+# directory, the pilot unpacks in its work directory as before.
+UNPACK_DIR=
+if UNPACK_DIR=$(mktemp -d /tmp/epicprod-native.XXXXXX 2>/dev/null); then
+    export EPICPROD_NATIVE_UNPACK_DIR=$UNPACK_DIR
+    log "pilot files go to the node in $UNPACK_DIR"
+else
+    UNPACK_DIR=
+    log "no node-local directory for the pilot files; unpacked in the work directory"
+fi
+export EPICPROD_ES_CHANNEL=$RUN_DIR/es-channel
 export PILOT_ES_EXECUTOR_TYPE=generic
 export EPICPROD_SWITCH_ES_BATCH_CHANNEL=1
 export EPICPROD_ES_STAGEOUT_GAP=300
@@ -253,13 +314,13 @@ export EPICPROD_ES_REPORT_AT_ONCE=1
 # Inputs staged at this site ahead of their jobs (swf_epicprod/nersc_stage.py):
 # the pilot links a staged copy into the job and asks no catalog for it.
 export EPICPROD_SITE_INPUT_DIRS=/global/cfs/cdirs/m3763/epicprod/esinput
-export STORAGEDATA_SERVER_URL=file://$WORKDIR/ddmendpoints.json
+export STORAGEDATA_SERVER_URL=file://$RUN_DIR/ddmendpoints.json
 export EPICPROD_POOL_SAMPLE=$POOL_SAMPLE
 export APPTAINERENV_EPICPROD_POOL_SAMPLE=$POOL_SAMPLE
 # One payload thread per physical core; Slurm exposes 256 hardware threads.
 export ATHENA_PROC_NUMBER=128
 export APPTAINER_BINDPATH=${APPTAINER_BINDPATH:+$APPTAINER_BINDPATH,}/global,/pscratch
-export MACHINEFEATURES=$WORKDIR/sitefeatures
+export MACHINEFEATURES=$RUN_DIR/sitefeatures
 mkdir -p "$MACHINEFEATURES"
 printf '%s\n' "$DEADLINE_AT" > "$MACHINEFEATURES/shutdowntime"
 export EPICPROD_MIN_TIME_FOR_NEW_JOB=600
@@ -344,19 +405,108 @@ if ! awk -F: -v gid="$gid" '$3 == gid {found=1} END {exit !found}' native-group;
     printf '%s\n' "$group_entry" >> native-group
 fi
 log "staged scheduler identity uid=$uid gid=$gid for private container lookup"
+# OURS: the logs the pilot and its job write on the node, copied to the same
+# paths in the worker directory once a minute, where they are read while the
+# job runs and stay after it. One process for the launch: each pass walks the
+# run directory, in the node's memory, and appends to each log's copy the
+# bytes not yet copied, from its own record of what it has copied. It never
+# lists or reads /pscratch, and nothing waits for it, so a slow /pscratch
+# delays the copies and nothing else. At the launch's end it makes a last pass
+# (finish_node). Files whose names suggest a credential are never copied.
+start_log_mirror() {
+    [[ $RUN_DIR != "$WORKDIR" ]] || return 0
+    command -v python3 >/dev/null \
+        || { log "no python3 on the host: the logs stay on the node, in the job's log archive"; return 0; }
+    python3 - "$RUN_DIR" "$WORKDIR" <<'PY' &
+import os, signal, stat, sys, time
+src, dst = sys.argv[1], sys.argv[2]
+INTERVAL_S = 60
+SUFFIXES = ('.log', '.txt', '.out', '.err', '.stdout', '.stderr')
+PRIVATE = ('proxy', 'token', 'cred', 'secret', 'key')
+copied = {}       # path in the run directory: (inode, bytes copied)
+made = set()      # directories made in the worker directory
+said = set()      # kinds of error already reported
+count = {'passes': 0, 'bytes': 0, 'errors': 0, 'longest_s': 0.0}
+
+
+def say(text):
+    print(time.strftime('[%Y-%m-%dT%H:%M:%SZ] ', time.gmtime()) + text, flush=True)
+
+
+def copy(rel, st):
+    inode, done = copied.get(rel, (None, 0))
+    mode = 'ab'
+    if inode != st.st_ino or st.st_size < done:
+        done, mode = 0, 'wb'      # new, or rewritten: copied whole
+    elif st.st_size == done:
+        return
+    target = os.path.join(dst, rel)
+    parent = os.path.dirname(target)
+    if parent not in made:
+        os.makedirs(parent, exist_ok=True)
+        made.add(parent)
+    with open(os.path.join(src, rel), 'rb') as fin, open(target, mode) as fout:
+        fin.seek(done)
+        while done < st.st_size:
+            chunk = fin.read(min(st.st_size - done, 1 << 20))
+            if not chunk:
+                break
+            fout.write(chunk)
+            done += len(chunk)
+            count['bytes'] += len(chunk)
+    copied[rel] = (st.st_ino, done)
+
+
+def one_pass():
+    started = time.time()
+    for root, _, names in os.walk(src):
+        for name in names:
+            low = name.lower()
+            if not low.endswith(SUFFIXES) or any(p in low for p in PRIVATE):
+                continue
+            path = os.path.join(root, name)
+            try:
+                st = os.lstat(path)
+                if stat.S_ISREG(st.st_mode):
+                    copy(os.path.relpath(path, src), st)
+            except FileNotFoundError:
+                continue              # removed on the node since the walk
+            except OSError as error:
+                count['errors'] += 1
+                if error.strerror not in said:
+                    said.add(error.strerror)
+                    say('log copy: %s' % error)
+    count['passes'] += 1
+    count['longest_s'] = max(count['longest_s'], time.time() - started)
+
+
+signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGTERM})
+while True:
+    one_pass()
+    if signal.sigtimedwait([signal.SIGTERM], INTERVAL_S) is not None:
+        break
+one_pass()
+say('log copy to the worker directory: %d files, %.1f MB in %d passes, longest pass %.1f s, %d errors'
+    % (len(copied), count['bytes'] / 1e6, count['passes'], count['longest_s'], count['errors']))
+PY
+    MIRROR_PID=$!
+    log "logs copied to the worker directory every 60 s"
+}
+start_log_mirror
 log "starting common native pilot in $IMAGE; ${SECONDS_LEFT}s left; one job maximum"
 # The public startup record contains only the adapter's own messages. Pilot
-# console and job diagnostics stay in the private worker file and normal
-# pilot-log route; never publish an environment or unfiltered debug output.
+# console and job diagnostics stay in the private worker directory, copied
+# there from the node, and the normal pilot-log route; never publish an
+# environment or unfiltered debug output.
 timeout --signal=TERM --kill-after=60s "$SECONDS_LEFT" \
     unshare --user --map-current-user --keep-caps --mount --propagation private -- \
     /bin/bash -ceu 'mount --bind "$1" /etc/passwd; mount --bind "$2" /etc/group; shift 2; exec "$@"' \
-    native-site-identity "$WORKDIR/native-passwd" "$WORKDIR/native-group" \
+    native-site-identity "$RUN_DIR/native-passwd" "$RUN_DIR/native-group" \
     bash "$EPICPROD_NATIVE_ASSETS/epic-native-pilot.sh" \
     -q "$PQ" -i PR -j managed -w generic \
     --url https://pandaserver01.sdcc.bnl.gov -p 25443 \
-    --queuedata-url "file://$WORKDIR/queuedata.json" \
-    --storagedata-url "file://$WORKDIR/ddmendpoints.json" \
+    --queuedata-url "file://$RUN_DIR/queuedata.json" \
+    --storagedata-url "file://$RUN_DIR/ddmendpoints.json" \
     --pilot-user epic --allow-same-user=True --job-type=managed \
     --use-rucio-traces False --rucio-host https://nprucio01.sdcc.bnl.gov:443 \
     --getjobrequests=1 --getjobfailures=1 --cleanup True --noworkerpilotstatusupdate \
@@ -382,4 +532,5 @@ sed -r 's/\x1B\[[0-9;]*[[:alpha:]]//g' native-pilot-console.log \
     | grep -viE 'token|secret|passw|authori|bearer|x509|proxy|cert|pre-merge' \
     | sed -r 's/[A-Za-z0-9+\/=_-]{40,}/<long value>/g' | cut -c1-240 | tail -150 || true
 log "native pilot finished with code $rc"
+finish_node
 exit "$rc"

@@ -19,13 +19,17 @@ Runs nightly as a ``catalog_sync`` chain step (the prod-ops agent's
 
 import datetime as dt
 import json
+import sqlite3
 import ssl
 import urllib.request
+from concurrent.futures import ThreadPoolExecutor
 from zoneinfo import ZoneInfo
 
 ROOTS = ('/RECO', '/SIMU')
 SEARCH_EPOCH = '2026-01-01T00:00:00'
 BULK_CHUNK = 500
+# Bulk metadata requests in flight at once against JLab Rucio.
+BULK_CONNECTIONS = 4
 CAPTURE_POLICY = 'delivery-daily-v1'
 # Prior generations removed on every rebuild: the original hand-run
 # backfill label and the current one.
@@ -97,12 +101,21 @@ def load_file_events():
     return out
 
 
-def collect_files(campaigns, limit_files=0):
+def collect_files(campaigns, limit_files=0, *, mapped=None, today=None,
+                  files=None):
     """{(location, ET day): {'files','bytes','events','unmeasured'}}
     per campaign from the Rucio inventory, plus {unknown family: file
     count} for files whose campaign has no catalog row — reported,
     never dropped silently. ``limit_files`` caps the metadata pass for
-    fast validation runs; a capped build is partial by construction."""
+    fast validation runs; a capped build is partial by construction.
+    ``mapped`` (the dataset paths a task output maps, ``location_map``)
+    and ``today`` (the ET day the build runs on, not yet complete) bound
+    which copy of a row may stand for it (``count_each_row_once``).
+    ``files``, a list, receives every delivered file the counts were
+    made from or left out of as superseded by another copy of their
+    row: (name,
+    registered, ET day, bytes, events or None, whether it stands for
+    its row)."""
     from pcs.services import (_jlab_rucio_auth, _jlab_rucio_get, _ndjson,
                               campaign_family)
 
@@ -145,29 +158,65 @@ def collect_files(campaigns, limit_files=0):
         ordered = ordered[:int(limit_files)]
         print(f'capped at {len(ordered)} of {len(wanted)} files '
               f'(validation run)')
-    records = []
-    for start in range(0, len(ordered), BULK_CHUNK):
-        chunk = ordered[start:start + BULK_CHUNK]
-        for row in _bulkmeta(token, chunk):
-            name = row.get('name')
-            family = wanted.get(name)
-            created = row.get('created_at')
-            if not (family and created):
-                continue
-            # Rucio created_at is UTC; the production day is the ET
-            # calendar day (the system's ET time contract).
-            registered = dt.datetime.strptime(
-                created, '%a, %d %b %Y %H:%M:%S %Z').replace(
-                    tzinfo=dt.timezone.utc)
-            records.append((name, family, registered,
-                            int(row.get('bytes') or 0)))
-        done = min(start + BULK_CHUNK, len(ordered))
-        if done % 10000 < BULK_CHUNK:
-            print(f'  bulkmeta {done}/{len(ordered)}')
+    # A file DID's registration time and size do not change, so a file the
+    # previous build's basis holds takes them from there; Rucio is read
+    # only for the rest, BULK_CONNECTIONS requests at a time. Reading all
+    # three million files one request at a time took 45 minutes.
+    from .delivery_basis import registrations
 
-    records, duplicates = count_each_row_once(records)
+    try:
+        known = registrations()
+    except sqlite3.Error as exc:
+        print(f'WARNING: delivery basis unreadable ({exc}); '
+              f'reading every file\'s metadata from Rucio')
+        known = {}
+    records, unread = [], []
+    for name in ordered:
+        if name in known:
+            registered, nbytes = known[name]
+            records.append((name, wanted[name], registered, nbytes))
+        else:
+            unread.append(name)
+    print(f'metadata: {len(records)} files from the delivery basis, '
+          f'{len(unread)} read from Rucio')
+    chunks = [unread[i:i + BULK_CHUNK] for i in range(0, len(unread), BULK_CHUNK)]
+    with ThreadPoolExecutor(max_workers=BULK_CONNECTIONS) as pool:
+        for done, rows in enumerate(pool.map(lambda c: _bulkmeta(token, c), chunks), 1):
+            for row in rows:
+                name = row.get('name')
+                family = wanted.get(name)
+                created = row.get('created_at')
+                if not (family and created):
+                    continue
+                # Rucio created_at is UTC; the production day is the ET
+                # calendar day (the system's ET time contract).
+                registered = dt.datetime.strptime(
+                    created, '%a, %d %b %Y %H:%M:%S %Z').replace(
+                        tzinfo=dt.timezone.utc)
+                records.append((name, family, registered,
+                                int(row.get('bytes') or 0)))
+            if done % 20 == 0:
+                print(f'  bulkmeta {done * BULK_CHUNK}/{len(unread)}')
+
+    if today is None:
+        from django.utils import timezone
+        today = timezone.now().astimezone(ET).date()
+    inventory = records
+    records, duplicates = count_each_row_once(
+        records, output_prefixes(campaigns), mapped=mapped,
+        before=dt.datetime(today.year, today.month, today.day, tzinfo=ET),
+        measured={name for name, events in file_events.items()
+                  if events is not None})
+    if files is not None:
+        standing_rows = {id(record) for record in records}
+        files.extend(
+            (name, registered.isoformat(),
+             registered.astimezone(ET).date().isoformat(), nbytes,
+             file_events.get(name), id(record) in standing_rows)
+            for record in inventory
+            for name, _family, registered, nbytes in (record,))
     if duplicates:
-        print(f'rows delivered more than once, later copies left out: '
+        print(f'rows delivered more than once, the other copies left out: '
               f'{sum(duplicates.values())} in {len(duplicates)} locations')
     daily = {name: {} for name in campaigns}
     for name, family, registered, nbytes in records:
@@ -186,33 +235,111 @@ def collect_files(campaigns, limit_files=0):
     return daily, unknown, unattached, duplicates
 
 
-def count_each_row_once(records):
-    """Each manifest row counted once. A RECO file's row is
-    ``pcs.commands.reco_row_key`` (version, config, input dir, stem,
-    chunk), the same for every attempt of a version; where a row was
-    delivered by more than one attempt, the earliest-registered copy
-    stands and the later ones are left out. Files that are not RECO
-    outputs pass unchanged. ``records`` are (name, family, registered,
-    bytes); returns the kept records and {location: copies left out}."""
-    from pcs.commands import reco_row_key
+def count_each_row_once(records, prefixes=None, *, mapped=None, before=None,
+                        measured=None):
+    """Each manifest row counted once, by its latest try. A RECO file's
+    row and try are ``pcs.commands.reco_row_try``: the row is (version,
+    config, input dir, stem, chunk), the same for every attempt of a
+    version, and the try is its path's ``tryN`` segment, 1 without one.
+    A try is a collection of files, and a file may be run again in a
+    later try: where a row was delivered by more than one try, the copy
+    of the highest try stands and the copies of earlier tries are left
+    out. Two copies of a row in one try (a diverted registration beside
+    the plain one) are settled by registration, the later one standing.
+    A row delivered by one try only stands as it is, whatever the tries
+    of its neighbours. Files that are not RECO outputs pass unchanged.
 
-    first = {}
-    for record in records:
-        key = reco_row_key(record[0])
+    Three bounds keep a later copy from taking a row, or its events,
+    out of the record:
+
+    - ``before``, the start of the day the build runs on: a copy
+      registered from then on is of a day the record does not write
+      yet, so it passes as it is and supersedes nothing; it takes its
+      place at the next build. Without the bound the row would leave
+      its earlier day and be in no written day, and the counts would
+      fall until then.
+    - ``mapped``, the dataset paths a task output maps
+      (``location_map``, slashes stripped): a copy at a path none maps
+      is in no configuration's count, so it never stands over a copy
+      at a mapped path, whatever its try.
+    - ``measured``, the names of the files the measurement store has
+      events for: a copy with no measured events never stands over a
+      measured copy of its row, whatever its try, so the row keeps the
+      events it was counted with. The latest try's copy takes its place
+      at the first build after it is measured, and the row moves to
+      that copy's day then. Among copies all measured, or none, the
+      try decides.
+
+    ``records`` are (name, family, registered, bytes); ``prefixes`` is
+    {dataset path: output prefix} (``output_prefixes``), so a prefixed
+    task's files are keyed with its prefix as the residual rerun keys
+    them; returns the kept records and {location: copies left out}.
+
+    ``scripts/check_try_duplicates.py`` follows this rule's try order,
+    through ``pcs.commands.latest_try_first``, and not the three bounds:
+    a change to which try stands here is a change to make there too."""
+    from pcs.commands import reco_row_try
+
+    prefixes = prefixes or {}
+
+    def row_try(record):
+        if before is not None and record[2] >= before:
+            return None, None
+        location = '/'.join(record[0].split('/')[:-1]).strip('/')
+        return reco_row_try(record[0], prefixes.get(location, ''))
+
+    def is_mapped(record):
+        return (mapped is None
+                or '/'.join(record[0].split('/')[:-1]).strip('/') in mapped)
+
+    def is_measured(record):
+        return measured is None or record[0] in measured
+
+    keyed = [row_try(record) for record in records]
+    latest = {}
+    for record, (key, try_number) in zip(records, keyed):
         if key is None:
             continue
-        held = first.get(key)
-        if held is None or (record[2], record[0]) < (held[2], held[0]):
-            first[key] = record
+        rank = (is_mapped(record), is_measured(record), try_number,
+                record[2], record[0])
+        held = latest.get(key)
+        if held is None or rank > held[0]:
+            latest[key] = (rank, record)
     kept, duplicates = [], {}
-    for record in records:
-        key = reco_row_key(record[0])
-        if key is None or first[key] is record:
+    for record, (key, _try_number) in zip(records, keyed):
+        if key is None or latest[key][1] is record:
             kept.append(record)
             continue
         location = '/'.join(record[0].split('/')[:-1])
         duplicates[location] = duplicates.get(location, 0) + 1
     return kept, duplicates
+
+
+def output_prefixes(campaigns):
+    """JLab dataset path -> output prefix (``pcs.commands.output_prefix``)
+    for every task output whose task writes under one, from the PCS
+    task output records, as ``location_map`` maps the same paths to
+    their tasks. A path with no prefixed task is absent."""
+    from pcs.commands import output_prefix
+    from pcs.models import ProdTask
+
+    mapping = {}
+    for task in (ProdTask.objects
+                 .filter(campaign__name__in=campaigns)
+                 .select_related('prod_config', 'dataset__physics_tag',
+                                 'dataset__evgen_tag',
+                                 'dataset__background_tag')):
+        if not (task.dataset_id and task.outputs):
+            continue
+        prefix = output_prefix(task)
+        if not prefix:
+            continue
+        for output in task.outputs:
+            did = str(output.get('did') or '')
+            path = did.split(':', 1)[-1].strip('/')
+            if path:
+                mapping[path] = prefix
+    return mapping
 
 
 def location_map(campaigns):
@@ -298,11 +425,26 @@ def expected_map(campaigns):
     return out
 
 
-def build_snaps(campaigns, limit_files=0):
+def build_snaps(campaigns, limit_files=0, today=None, basis=None):
+    """The daily snaps and the build's anomalies. ``today`` is the ET
+    day the build runs on, the same one the caller cuts the written days
+    at; now when not given. ``basis``, a list, receives the file rows
+    the counts were summed from (``delivery_basis.file_row``), for the
+    files of mapped locations."""
     from django.utils import timezone
 
-    daily, unknown, unattached, duplicates = collect_files(campaigns, limit_files)
+    from .delivery_basis import file_row
+
     mapping = location_map(campaigns)
+    files = [] if basis is not None else None
+    daily, unknown, unattached, duplicates = collect_files(
+        campaigns, limit_files, mapped=set(mapping), today=today, files=files)
+    for name, registered, day, nbytes, events, kept in files or ():
+        mapped = mapping.get('/'.join(name.split('/')[:-1]).strip('/'))
+        if mapped is not None:
+            basis.append(file_row(name, registered, day, nbytes, events,
+                                  kept, mapped))
+    files = None    # the rows are made; the inventory copy is not held on
     expected = expected_map(campaigns)
 
     unmapped = {}
@@ -413,10 +555,14 @@ def rebuild_delivery_daily(campaigns=None, *, apply=False, created_by='',
         raise ValueError('limit_files is validation-only: refusing to '
                          'apply a partial rebuild')
     campaigns = tuple(campaigns) if campaigns else target_campaigns()
-    snaps, unmapped, unknown, unattached, duplicates = build_snaps(
-        campaigns, limit_files)
-
+    # One day for the whole build: the rows a copy may stand for and the
+    # days written are cut at the same midnight.
     today_et = timezone.now().astimezone(ET).date()
+    # The basis rows are gathered only by a build that writes them.
+    basis = [] if apply else None
+    snaps, unmapped, unknown, unattached, duplicates = build_snaps(
+        campaigns, limit_files, today_et, basis)
+
     writable = [(day, projection) for day, projection in snaps
                 if dt.date.fromisoformat(day) < today_et]
 
@@ -498,6 +644,18 @@ def rebuild_delivery_daily(campaigns=None, *, apply=False, created_by='',
         )
     summary['removed'] = removed[0]
     summary['written'] = len(writable)
+    # The files the record's counts were summed from, for the page a
+    # count opens into (analytics/delivery_basis.py). The record is
+    # written by now; a failure here is reported and does not undo it.
+    try:
+        from .delivery_basis import write_store
+        summary['basis_files'] = write_store(
+            basis, through_day=writable[-1][0] if writable else None,
+            built_at=now.isoformat())
+        print(f'delivery basis: {summary["basis_files"]} files stored')
+    except Exception as exc:                                  # noqa: BLE001
+        summary['basis_error'] = f'{type(exc).__name__}: {exc}'
+        print(f'WARNING: delivery basis not written: {summary["basis_error"]}')
     print(f'applied: removed {removed[0]} prior daily snaps, '
           f'wrote {len(writable)}')
     return summary

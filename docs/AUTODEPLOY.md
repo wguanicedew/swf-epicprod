@@ -26,7 +26,11 @@ Only then does it run the checked-out `scripts/autodeploy.sh`:
 4. Refuses when a tree the deploy ships from (swf-epicprod,
    swf-monitor, snapper-ai, site-canary, swf-common-lib) has
    uncommitted or unpushed work, so no session's work in progress
-   goes live.
+   goes live. Refuses also when a page template, in swf-epicprod or
+   swf-monitor, calls the browser's own alert, confirm or prompt
+   (swf-monitor `scripts/check_page_scripts.py`); pages use the base
+   template's in-page `swfDialog` (Torre Wenaus, 2026-12-08: "absolutely
+   no browser popups anywhere ever").
 5. Runs the deploy, compares every changed package file with its
    deployed copy, checks the monitor's health endpoint, and records the
    new commit.

@@ -1,10 +1,11 @@
-"""Status grids: the event-service samples (gES, pES, gRS, gRU, gOP, pOP),
-which no production request asks for, are in no grid; an x-binned family is
+"""Status grids: production samples (gES, pES, gRS, gRU, gOP, pOP, cES, any
+discriminator), which no production request asks for, are in no grid; an x-binned family is
 one grid of species and beam against x."""
 import unittest
 
 from swf_epicprod.analytics.status_grids import (
-    ES_VALIDATION_RE, _column_order, _row_order, column_label, latest_delivery, split_path)
+    _column_order, cells_by_configuration, _row_order, column_label, family_stem, is_production_sample, latest_delivery,
+    merge_variants, sample_name, split_path, under_sample_prefix)
 
 
 class XBinnedFamilyTest(unittest.TestCase):
@@ -33,17 +34,99 @@ class XBinnedFamilyTest(unittest.TestCase):
             ('SIDIS/pythia6-lhapdf/1.0.0/ep_noradcor', '9x130', 'q2_1to10'))
 
 
-class EsSampleTest(unittest.TestCase):
-    def test_es_samples_match(self):
-        for sample in ('3to50deg.gES1', '3to50deg.gES3', '3to50deg.pES6', '45to135deg.pES12',
-                       '3to50deg.gRS2', '3to50deg.gRU1',
-                       '3to50deg.gOP000001', '3to50deg.pOP000011'):
-            self.assertTrue(ES_VALIDATION_RE.search(sample), sample)
+class SiblingFamilyTest(unittest.TestCase):
+    """Families under one generator version are one grid, the segments
+    that differ ahead of the beam in the row."""
 
-    def test_campaign_samples_do_not_match(self):
-        for sample in ('', '3to50deg', '130to177deg', 'eta0.5', '3to50deg.trial',
-                       'EIC_ESR_Xsuite.dataprod_rel_1.0.1.18x275.10000Ahr.MachineRuntime50s'):
-            self.assertFalse(ES_VALIDATION_RE.search(sample), sample)
+    @staticmethod
+    def cells(paths):
+        out = []
+        for path in paths:
+            area, family, beam, q2, _ = split_path(path)
+            out.append({'area': area, 'family': family, 'beam': beam, 'q2': q2})
+        merge_variants(out)
+        return out
+
+    def test_stem_ends_at_the_generator_version(self):
+        self.assertEqual(family_stem('EXCLUSIVE/DDVCS_ABCONV/EpIC1.1.6-1.0/edecay/hminus'),
+                         ('EXCLUSIVE/DDVCS_ABCONV/EpIC1.1.6-1.0', ['edecay', 'hminus']))
+        self.assertEqual(family_stem('DIS/NC'), ('DIS/NC', []))
+        self.assertEqual(family_stem('DIS/x/1.0.0/ep, with background Bkg_a/1.2'),
+                         ('DIS/x/1.0.0, with background Bkg_a/1.2', ['ep']))
+
+    def test_ddvcs_channels_are_one_grid(self):
+        cells = self.cells(
+            f'/EVGEN/EXCLUSIVE/DDVCS_ABCONV/EpIC1.1.6-1.0/{d}/{h}/{b}/q2_0_10'
+            for d in ('edecay', 'mudecay') for h in ('hminus', 'hplus') for b in ('10x100', '18x275'))
+        self.assertEqual({c['family'] for c in cells}, {'EXCLUSIVE/DDVCS_ABCONV/EpIC1.1.6-1.0'})
+        rows = sorted({c['beam'] for c in cells}, key=_row_order)
+        self.assertEqual(rows[:4], ['edecay/hminus 10x100', 'edecay/hplus 10x100',
+                                    'mudecay/hminus 10x100', 'mudecay/hplus 10x100'])
+        self.assertEqual(len(rows), 8)
+
+    def test_shared_variant_segments_stay_in_the_family(self):
+        cells = self.cells(['/EVGEN/DIS/DJANGOH4.6.10-4.0/CC/Rad/eMinus-pMinus/9x275/q2_1to10',
+                            '/EVGEN/DIS/DJANGOH4.6.10-4.0/CC/Rad/eMinus-pPlus/9x275/q2_1to10'])
+        self.assertEqual({c['family'] for c in cells}, {'DIS/DJANGOH4.6.10-4.0/CC/Rad'})
+        self.assertEqual({c['beam'] for c in cells}, {'eMinus-pMinus 9x275', 'eMinus-pPlus 9x275'})
+
+    def test_a_lone_family_and_other_versions_are_left_alone(self):
+        cells = self.cells(['/EVGEN/DIS/BeAGLE1.03.02-4.0/eAg/9x115/q2_1to10',
+                            '/EVGEN/DIS/BeAGLE1.03.02-5.0/eAg/9x115/q2_1to10'])
+        self.assertEqual([(c['family'], c['beam']) for c in cells],
+                         [('DIS/BeAGLE1.03.02-4.0/eAg', '9x115'),
+                          ('DIS/BeAGLE1.03.02-5.0/eAg', '9x115')])
+
+    def test_x_binned_family_is_not_merged_with_q2_families(self):
+        cells = self.cells(XBinnedFamilyTest.PATHS[:1]
+                           + ['/EVGEN/SIDIS/pythia6-lhapdf/1.1.0/ep_noradcor/9x130/q2_1to10',
+                              '/EVGEN/SIDIS/pythia6-lhapdf/1.1.0/eAu_EPPS16_noradcor/9x100/q2_1to10'])
+        self.assertEqual(cells[0]['family'], 'SIDIS/pythia6-lhapdf/1.1.0')
+        self.assertEqual(cells[0]['beam'], 'ep_noradcor 9x130')
+        self.assertEqual({c['beam'] for c in cells[1:]},
+                         {'ep_noradcor 9x130', 'eAu_EPPS16_noradcor 9x100'})
+        self.assertTrue(all(c['variant'] for c in cells[1:]))
+        self.assertNotIn('variant', cells[0])
+
+    def test_single_particles_keep_their_families(self):
+        cells = self.cells(['/EVGEN/SINGLE/e+/1.0/100MeV/3to50deg',
+                            '/EVGEN/SINGLE/e-/1.0/100MeV/3to50deg'])
+        self.assertEqual(len({c['family'] for c in cells}), 2)
+
+
+class ProductionSampleTest(unittest.TestCase):
+    @staticmethod
+    def sample(name):
+        # The record pcs.production_samples.compose writes.
+        return {'production_sample': {'sample': name, 'events': 100,
+                                      'source': 'group.EIC.26.07.3.epic_craterlake.p1107.e37.s11.r11.3to50deg'}}
+
+    def test_production_samples_are_left_out_whatever_their_discriminator(self):
+        for name in ('gES1', 'pES12', 'gRS2', 'gRU1', 'gOP000001', 'pOP000011',
+                     'cES000001', 'cES000002'):
+            self.assertTrue(is_production_sample(self.sample(name)), name)
+
+    def test_campaign_editions_are_kept(self):
+        for metadata in (None, {}, {'stage': 'evgen'}, {'trial': 1},
+                         {'production_sample': {}}):
+            self.assertFalse(is_production_sample(metadata), metadata)
+
+    def test_paths_under_a_sample_prefix_are_the_samples(self):
+        samples = {'cES000001', 'cES000002', 'gOP000001'}
+        for path in ('/EVGEN/cES000002/try8/SINGLE/neutron/5GeV/3to50deg.cES000002',
+                     '/EVGEN/cES000002/try5/SINGLE/neutron/5GeV/3to50deg.cES000002',
+                     '/EVGEN/cES000001/SINGLE/neutron/5GeV/3to50deg.cES000001',
+                     '/EVGEN/gOP000001/SINGLE/neutron/5GeV/3to50deg.gOP000001'):
+            self.assertTrue(under_sample_prefix(path, samples), path)
+        for path in ('/EVGEN/SINGLE/neutron/5GeV/3to50deg',
+                     '/EVGEN/Bkg_Exact1S_2us_e_only/GoldCt/10um/DIS/NC/18x275/q2_1',
+                     '/EVGEN/cES000003/SINGLE/neutron/5GeV/3to50deg.cES000003',
+                     '/EVGEN', ''):
+            self.assertFalse(under_sample_prefix(path, samples), path)
+
+    def test_sample_name_is_the_discriminator(self):
+        self.assertEqual(sample_name(ProductionSampleTest.sample('cES000002')), 'cES000002')
+        self.assertEqual(sample_name({}), '')
 
 
 class LatestDeliveryTest(unittest.TestCase):
@@ -78,3 +161,35 @@ class LatestDeliveryTest(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class CellsByConfigurationTest(unittest.TestCase):
+    """A configuration's cell, as another page links it: its grid, and
+    the edition its delivered count reads only when it has one."""
+
+    VALUE = {'grids': [{
+        'area': 'DIS', 'family': 'DIS/NC',
+        'rows': [{'beam': '10x100', 'cells': [
+            {'pc': 'pc1', 'state': 'complete', 'label': '5.00M / 5.00M', 'delivered': 5000000,
+             'delivered_edition': '26.07.3', 'edition': 'DIS_NC_10x100_26.07.3'},
+            None,
+            {'pc': None, 'state': 'registered', 'label': 'reg.', 'delivered': 0,
+             'delivered_edition': None, 'edition': None},
+            {'pc': 'pc2', 'state': 'missing', 'label': 'missing', 'delivered': 0,
+             'delivered_edition': None, 'edition': 'DIS_NC_18x275_26.07.1'},
+        ]}],
+    }]}
+
+    def test_delivered_cell_names_its_grid_and_edition(self):
+        self.assertEqual(cells_by_configuration(self.VALUE)['pc1'], {
+            'area': 'DIS', 'family': 'DIS/NC', 'state': 'complete', 'label': '5.00M / 5.00M',
+            'delivered_edition': '26.07.3', 'edition': 'DIS_NC_10x100_26.07.3'})
+
+    def test_cell_with_nothing_delivered_has_no_edition(self):
+        cell = cells_by_configuration(self.VALUE)['pc2']
+        self.assertEqual((cell['family'], cell['delivered_edition'], cell['edition']),
+                         ('DIS/NC', '', ''))
+
+    def test_only_cells_with_a_configuration(self):
+        self.assertEqual(set(cells_by_configuration(self.VALUE)), {'pc1', 'pc2'})
+        self.assertEqual(cells_by_configuration({}), {})

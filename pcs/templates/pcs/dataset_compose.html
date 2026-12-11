@@ -576,7 +576,7 @@
             window.location.reload();
         } catch (err) {
             b.disabled = false;
-            alert('Could not set the priority: ' + err.message);
+            await swfDialog.alert('Could not set the priority: ' + err.message);
         }
     });
 
@@ -689,7 +689,7 @@
         const previewName = `${scope}.${ver}.${cfg}.${compose.p.label}.${compose.e.label}.${compose.s.label}.${compose.r.label}${compose.k ? '.'+compose.k.label : ''}${sample ? '.'+sample : ''}`;
         const existing = allDatasets.find(d => dsComposedName(d) === previewName && d.id !== editingDatasetId);
         if (existing) {
-            alert(`Dataset already exists: ${previewName}`);
+            await swfDialog.alert(`Dataset already exists: ${previewName}`);
             return;
         }
 
@@ -713,7 +713,7 @@
             window.location.href = `/swf-monitor/pcs/datasets/compose/?tab=datasets&selected=${encodeURIComponent(data.dataset_name || data.name || data.id)}`;
         } else {
             const err = await resp.json();
-            alert('Save failed: ' + Object.values(err).flat().map(v => typeof v === 'object' ? Object.values(v).flat().join(', ') : v).join(', '));
+            await swfDialog.alert('Save failed: ' + Object.values(err).flat().map(v => typeof v === 'object' ? Object.values(v).flat().join(', ') : v).join(', '));
         }
     });
 

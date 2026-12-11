@@ -50,6 +50,9 @@ if [[ -z $ACTUAL && ${EPICPROD_NATIVE_BATCH:-0} == 1 ]]; then
     done
     [[ -x $RUNTIME ]] || { echo "Apptainer unavailable: $RUNTIME" >&2; exit 69; }
     binds=(--bind /cvmfs:/cvmfs --bind "$HERE:$HERE" --bind "$ASSETS:$ASSETS" --bind "$SELF:$SELF")
+    if [[ -n ${EPICPROD_NATIVE_UNPACK_DIR:-} && -d $EPICPROD_NATIVE_UNPACK_DIR ]]; then
+        binds+=(--bind "$EPICPROD_NATIVE_UNPACK_DIR:$EPICPROD_NATIVE_UNPACK_DIR")
+    fi
     for d in "${SLURM_TMPDIR:-}" "/scratch/slurm/${SLURM_JOB_ID:-}" "${OSG_WN_TMP:-}" "${_CONDOR_SCRATCH_DIR:-}" \
              "$(dirname "$(readlink -f "${X509_USER_PROXY:-/nonexistent}")")"; do
         [[ -n ${SLURM_JOB_ID:-} || $d != /scratch/slurm/ ]] || continue
@@ -118,8 +121,29 @@ if [[ -n ${X509_USER_PROXY:-} && $X509_USER_PROXY != /* ]]; then
 fi
 [[ -r ${X509_USER_PROXY:-/nonexistent} ]] || { echo "pilot proxy unreadable: ${X509_USER_PROXY:-unset}" >&2; exit 67; }
 export PILOT_X509_USER_PROXY=$X509_USER_PROXY
+# The pilot's many small files (the CA bundle, the pilot code) are unpacked in
+# a node-local directory when the launcher names one, EPICPROD_NATIVE_UNPACK_DIR,
+# and linked here under their usual names, so every path stays the same. On
+# Perlmutter, file creation on /pscratch slowed in December 2026 until this
+# unpacking took 13 to 44 minutes (docs/NERSC_PERLMUTTER.md, The launcher and
+# the direct pilot). Without one, or with one unusable, they are unpacked here.
+UNPACK=$HERE
+if [[ -n ${EPICPROD_NATIVE_UNPACK_DIR:-} ]]; then
+    if [[ -d $EPICPROD_NATIVE_UNPACK_DIR && -w $EPICPROD_NATIVE_UNPACK_DIR ]]; then
+        UNPACK=$EPICPROD_NATIVE_UNPACK_DIR
+    else
+        echo "ePIC native pilot: unpack directory $EPICPROD_NATIVE_UNPACK_DIR unusable; unpacking in $HERE"
+    fi
+fi
+unpack() {
+    # unpack ARCHIVE TOP: the archive's tree TOP in the unpack directory, at $HERE/TOP.
+    local started=$SECONDS
+    tar xzf "$1" -C "$UNPACK"
+    if [[ $UNPACK != "$HERE" ]]; then ln -sfn "$UNPACK/$2" "$HERE/$2"; fi
+    echo "ePIC native pilot: $2 unpacked in $UNPACK in $((SECONDS - started)) s"
+}
 # The CA bundle and rucio.cfg travel with the pilot; the CVMFS copies are the fallback.
-if [[ -f certificates.tar.gz ]]; then tar xzf certificates.tar.gz && export X509_CERT_DIR=$HERE/certificates
+if [[ -f certificates.tar.gz ]]; then unpack certificates.tar.gz certificates; export X509_CERT_DIR=$HERE/certificates
 else export X509_CERT_DIR=/cvmfs/oasis.opensciencegrid.org/mis/certificates; fi
 if [[ -f rucio.cfg ]]; then export RUCIO_CONFIG=$HERE/rucio.cfg
 else export RUCIO_CONFIG=/cvmfs/eic.opensciencegrid.org/rucio-clients/rucio.cfg; fi
@@ -163,7 +187,7 @@ if [[ -n $PREFLIGHT ]]; then
     echo "ePIC native pilot: nested preflight in $PREFLIGHT ok ($route)"
 fi
 echo "ePIC native pilot: archive $(sha256sum "$ARCHIVE")"
-tar xzf "$ARCHIVE"
+unpack "$ARCHIVE" pilot3
 export PILOT_HOME=$HERE
 # A user name for the Rucio client (job-user.sh, transferred with the pilot).
 source "$HERE/job-user.sh"

@@ -15,6 +15,8 @@ import os
 import re
 import shlex
 
+from swf_epicprod.door_paths import evgen_tail
+
 from .background_files import stored as stored_bg_sources
 
 
@@ -342,8 +344,9 @@ def _output_dataset_name(task):
     - ``<campaign>`` is the task's production campaign (``Campaign.name``); the
       recorded produced version matches it (e.g. ``26.05.0``), not the input
       ``detector_version`` (``26.02.0``).
-    - ``<suffix>`` is the requested EVGEN path with the ``/volatile/eic/EPIC/
-      EVGEN/`` prefix stripped (case preserved). The path is the dataset's
+    - ``<suffix>`` is the requested EVGEN path with its door prefix
+      (``/cache/eic/EPIC/`` or the former ``/volatile/eic/EPIC/``) and
+      ``EVGEN/`` stripped (case preserved). The path is the dataset's
       identity, so the RECO DID mirrors it per row — carrying the per-task
       angle/beam detail the tag composition collapses.
 
@@ -354,9 +357,8 @@ def _output_dataset_name(task):
     flat ``task_name`` when no EVGEN path or campaign is available.
     """
     ds = task.dataset
-    parts = (ds.source_location or '').strip('/').split('/')
-    if task.campaign_id and parts[:4] == ['volatile', 'eic', 'EPIC', 'EVGEN'] and len(parts) > 4:
-        suffix = '/'.join(parts[4:])
+    suffix = evgen_tail(ds.source_location)
+    if task.campaign_id and suffix:
         return f'/RECO/{task.campaign.name}/{ds.detector_config}/{suffix}'
     return ds.task_name
 
@@ -650,7 +652,7 @@ def _evgen_manifest_from_inputs(task, events_per_job):
     The matched DIDs live on the bound dataset's ``metadata['rucio']['matched']``
     (``task.inputs``), written by the EVGEN assimilation. A Rucio file's name IS
     the xrootd path below ``EVGEN/`` — the payload prepends
-    ``root://…/volatile/eic/EPIC/`` to ``EVGEN/<file>`` and streams it; nothing
+    its read base (``root://…/jlab-osdf-ro/eic/EPIC/cache/``) to ``EVGEN/<file>`` and streams it; nothing
     is read from local disk. A file registered with its event count (every
     registration counts them now) is chunked against the per-job count; a
     file registered without one is one job at that count. Resolution is a
@@ -969,12 +971,14 @@ def _gun_manifest(task, path, stem, events_per_job):
     steering manifests were, summing to the dataset's included
     expected-events target exactly, the last chunk carrying the
     remainder (a gun row skips no events, so a short one is safe). A
-    trial with no target runs one row at the per-job count."""
+    trial with no target is sized by its own event count."""
     ds = task.dataset
     target = ds.expected_events if (ds.expected_events_source or '') == 'included' else None
+    if (not target or target <= 0) and (ds.metadata or {}).get('trial'):
+        # A trial's target is its own event count, in chunks of its per-job
+        # count; within one chunk it is one row (PCS.md § Trials).
+        target = int((ds.metadata or {}).get('trial_events') or events_per_job)
     if not target or target <= 0:
-        if (ds.metadata or {}).get('trial'):
-            return [f'{path}/{stem},steer,{events_per_job},0000']
         raise ValueError(
             'a particle-gun task is sized by its dataset\'s included '
             'expected-events target, and none is recorded')
@@ -995,25 +999,89 @@ RECO_LFN_TAIL_RE = re.compile(r'\.(\d{4,})(?:\.p\w+)?\.eicrecon\.edm4eic\.root$'
 TRY_SEGMENT_RE = re.compile(r'^try\d+$')
 
 
-def reco_row_key(name):
-    """The manifest row a RECO file delivers, as (version, config,
-    relative dir, stem, chunk), or None for a name that is not a RECO
-    output. The payload's naming convention (simulation_campaign_hepmc3
-    run.sh) writes each input row's RECO file to ``RECO/<ver>/<config>/
-    <input dir below EVGEN>/<stem>.<chunk>.eicrecon.edm4eic.root``, and a
-    rerun writes under its try segment (TAG_PREFIX=tryN, _add_try_env)
-    with the row the same below it, and a diverted registration carries
-    the attempt's mark after the chunk, so the key maps one-to-one onto
-    manifest rows across every attempt and every copy of a version."""
+def try_number(segment):
+    """The try a path segment names: N for ``tryN``, 1 for anything else
+    (a file or dataset under no try segment is of the first run)."""
+    return int(segment[len('try'):]) if TRY_SEGMENT_RE.match(segment or '') else 1
+
+
+def latest_try_first(datasets, root):
+    """Dataset paths under ``root`` in the try order of the delivery
+    record (``delivery_daily.count_each_row_once``): the highest try
+    first, the base dataset (no try segment) last, so the first holder
+    of a row is the latest try's copy. It is that rule's try order
+    restated for ``scripts/check_try_duplicates.py``: keep the two the
+    same. Only the try order is restated. The record's three bounds (a
+    copy at an unmapped location, of the build day, or with no measured
+    events) are not, and
+    the record settles a base copy against a ``try1`` copy, both of the
+    first try, by registration, which a dataset path does not show: the
+    base goes after ``try1`` here."""
+    def order(name):
+        segment = name[len(root):].strip('/').split('/', 1)[0]
+        return -try_number(segment), not TRY_SEGMENT_RE.match(segment), name
+    return sorted(datasets, key=order)
+
+
+def reco_row_try(name, prefix=''):
+    """(row key, try number) of a RECO file: the manifest row it delivers,
+    as (version, config, relative dir, stem, chunk), and the try it was
+    written by, or (None, None) for a name that is not a RECO output. The
+    payload's naming convention (simulation_campaign_hepmc3 run.sh)
+    writes each input row's RECO file to ``RECO/<ver>/<config>/<input dir
+    below EVGEN>/<stem>.<chunk>.eicrecon.edm4eic.root``, and a rerun
+    writes under its try segment (TAG_PREFIX=tryN, _add_try_env) with
+    the row the same below it, and a diverted registration carries the
+    attempt's mark after the chunk, so the key maps one-to-one onto
+    manifest rows across every attempt and every copy of a version. The
+    try number is the segment's N, and 1 for a file under no try
+    segment: the first run of the task.
+
+    ``prefix`` is the task's own output prefix (``output_prefix``), which
+    the payload writes between the configuration and the try segment:
+    ``RECO/<ver>/<config>/<prefix>/[tryN/]<input dir>/...`` for a
+    background-mixed task. It is left out of the key when the name
+    carries it, so a prefixed task's files key onto its manifest rows
+    like any other task's. A name without the prefix is keyed as it is."""
     m = RECO_LFN_TAIL_RE.search(name)
     if not m:
-        return None
+        return None, None
     parts = [p for p in name[:m.start()].split('/') if p]
     if len(parts) < 4 or parts[0] != 'RECO':
-        return None
-    if TRY_SEGMENT_RE.match(parts[3]):
-        parts = parts[:3] + parts[4:]
-    return (parts[1], parts[2], '/'.join(parts[3:-1]), parts[-1], m.group(1))
+        return None, None
+    below = parts[3:]
+    lead = [p for p in str(prefix or '').split('/') if p]
+    if lead and below[:len(lead)] == lead:
+        below = below[len(lead):]
+    number = try_number(below[0]) if below else 1
+    if below and TRY_SEGMENT_RE.match(below[0]):
+        below = below[1:]
+    if not below:
+        return None, None
+    return (parts[1], parts[2], '/'.join(below[:-1]), below[-1], m.group(1)), number
+
+
+def reco_row_key(name, prefix=''):
+    """The manifest row a RECO file delivers, as (version, config,
+    relative dir, stem, chunk), or None for a name that is not a RECO
+    output: the key of ``reco_row_try``, the same for every try and every
+    copy of a version."""
+    return reco_row_try(name, prefix)[0]
+
+
+def output_prefix(task):
+    """The path prefix the task's outputs carry between the configuration
+    and the input directory, before any try segment; '' for a task
+    without one. It is the ``TAG_PREFIX`` ``_evgen_env`` gives the
+    payload: the sample prefix (``production_sample_prefix``) where one
+    is set, else the background tag's ``bg_tag_prefix`` for a
+    background-mixed task. Read from those two directly, so a caller
+    keying every task of a campaign does not compose a payload
+    environment per task."""
+    prefix = (task.overrides or {}).get('production_sample_prefix')
+    if not prefix and task.get_effective_config().get('bg_mixing'):
+        prefix = _bg_param(task, 'bg_tag_prefix')
+    return str(prefix or '').strip('/')
 
 
 def _delivered_row_keys(task):
@@ -1052,6 +1120,10 @@ def _delivered_row_keys(task):
     dids = sorted(set(dids))
     if not dids:
         return None, [], {}
+    # A background-mixed task writes under its background tag's prefix
+    # (RECO/<ver>/<config>/Bkg_.../[tryN/]<input dir>); the key leaves
+    # the prefix out so the files match the manifest rows.
+    prefix = output_prefix(task)
     keys = set()
     arrival = {}
     for did in dids:
@@ -1073,7 +1145,7 @@ def _delivered_row_keys(task):
         for fname in names:
             if fname in unarrived:
                 continue
-            key = reco_row_key(fname)
+            key = reco_row_key(fname, prefix)
             if key is not None:
                 keys.add(key[2:])
     return keys, dids, arrival
@@ -1087,12 +1159,6 @@ def _residual_rows(task, csv_rows, delivered=None, exclude=None):
     Raises ValueError with the refusal reason when the residual cannot
     be established honestly (design: JEDI_INTEGRATION.md § Residual
     rerun)."""
-    env = _evgen_env(task)
-    if env.get('TAG_PREFIX'):
-        raise ValueError(
-            'residual rerun is not supported for background-mixed tasks '
-            '(TAG_PREFIX changes the output path shape); rerun the '
-            'entire task instead')
     keys, dids, arrival = (delivered if delivered is not None
                            else _delivered_row_keys(task))
     if keys is None:
@@ -1149,6 +1215,11 @@ def prodtask_events_per_job(task, cfg=None):
     if es:
         from swf_epicprod.production_es import definition
         return definition(es)['events_per_job']
+    md = (task.dataset.metadata if task.dataset_id else None) or {}
+    if md.get('trial') and int(md.get('trial_events_per_job') or 0) > 0:
+        # A trial's per-job count, given or estimated when it was composed
+        # or set from the timing its measuring run took (PCS.md § Trials).
+        return int(md['trial_events_per_job'])
     if cfg is None:
         cfg = task.get_effective_config()
     data = cfg.get('data') or {}
@@ -1163,7 +1234,6 @@ def prodtask_events_per_job(task, cfg=None):
     if n_events <= 0:
         # A trial runs its own event count when nothing else sizes the job:
         # it is how the per-job count is measured (PCS.md § Trials).
-        md = (task.dataset.metadata if task.dataset_id else None) or {}
         if md.get('trial'):
             n_events = int(md.get('trial_events') or 0)
     return n_events
@@ -1278,7 +1348,8 @@ def task_container_image(cfg, override=None):
 
 def build_evgen_task_params(task, panda_tasks=None, residual=False,
                             residual_of=None, rows=None, container=None,
-                            bad_input_preview=False, residual_exclusion=None):
+                            bad_input_preview=False, residual_exclusion=None,
+                            es_canary=None):
     """Build the client-API EVGEN production submission spec from a ProdTask.
 
     This is the production reproduction of the proven condor-side recipe
@@ -1305,6 +1376,18 @@ def build_evgen_task_params(task, panda_tasks=None, residual=False,
         if panda_tasks is not None else None
     if attempt_es:
         event_service = attempt_es
+    if es_canary:
+        # An Event Service canary of a gun sample: its queue's production
+        # shape now, over the sample's plan, ``es_canary`` = (queue, events)
+        # (production_es.canary_settings).
+        from swf_epicprod.production_es import canary_settings
+        event_service = canary_settings(event_service, *es_canary)
+    trial = _trial_spec(ds).get('trial')
+    if event_service and trial and not es_canary:
+        # A trial of an Event Service task runs as Event Service: the task's
+        # shape over its input at the trial's event count (docs/PCS.md, Trials).
+        from swf_epicprod.production_es import trial_settings
+        event_service = trial_settings(event_service, int(trial['events']))
     if event_service:
         if residual:
             raise ValueError('production ES uses native event retries; row-based residual rerun is not supported')
@@ -1388,6 +1471,11 @@ def build_evgen_task_params(task, panda_tasks=None, residual=False,
             csv_rows = _evgen_manifest_internal(task, n_events)
         else:
             csv_rows = _evgen_manifest_from_inputs(task, n_events)
+        trial_md = (ds.metadata or {}) if ds is not None else {}
+        if trial_md.get('trial') and not event_service:
+            # A trial runs the first rows that hold its events, as a task of
+            # that many jobs when it is larger than one (PCS.md § Trials).
+            csv_rows = trial_rows(csv_rows, int(trial_md.get('trial_events') or 100))
 
     # The composed PCS identity is the logical campaign task. The physical
     # PanDA task/outDS name is attempt-specific when this is a retry or site race
@@ -1487,6 +1575,12 @@ def build_evgen_task_params(task, panda_tasks=None, residual=False,
         spec['env'] = dict(spec['env'], COPYFULL='true', COPYRECO='true',
                            COPYLOG='true', COPYEVGEN='false' if gun else 'true',
                            USERUCIO='true')
+        if event_service:
+            # An Event Service trial registers what Event Service production
+            # registers: the RECO its closes merge (production_es.apply).
+            spec['env'].update(COPYFULL='false', COPYLOG='false', COPYEVGEN='false')
+    if spec.get('trial') and not event_service:
+        spec['trial'] = dict(spec['trial'], jobs=len(csv_rows))
     spec['outputs'] = output_datasets(spec, cfg)
     if event_service:
         from swf_epicprod.production_es import apply
@@ -1502,6 +1596,47 @@ def build_evgen_task_params(task, panda_tasks=None, residual=False,
             f'an output file name would be {length} characters, past '
             f"Rucio's {DID_NAME_MAX}: {name}")
     return spec
+
+
+def trial_rows(rows, events):
+    """The manifest rows a trial of ``events`` events runs (PCS.md § Trials):
+    the task's manifest rows in order until they hold the trial's events, the
+    last cut to the remainder. A cut row of an input file keeps its place in
+    the file by carrying its start; a particle gun's steering row skips
+    nothing and carries none. A trial within the first row's events is that
+    row alone, which the dispatcher runs at the trial's count
+    (``TRIAL_EVENTS``). When the rows hold fewer events than the trial asks,
+    all of them are taken: a trial cannot run events its input does not hold.
+    """
+    from . import manifests
+    parsed = []
+    for row in rows:
+        m = manifests.MANIFEST_ROW_RE.match(str(row).strip())
+        if not m:
+            raise ValueError(f'malformed manifest row: {row!r}')
+        parsed.append((str(row).strip(), m))
+    if not parsed or events <= int(parsed[0][1]['nevents']):
+        return [r for r, _ in parsed[:1]]
+    out, total = [], 0
+    for row, m in parsed:
+        n = int(m['nevents'])
+        if total + n < events:
+            out.append(row)
+            total += n
+            continue
+        left = events - total
+        if left == n:
+            out.append(row)
+        else:
+            start = m['start']
+            if start is None and m['ext'] != 'steer':
+                start = str(int(m['chunk']) * n)
+            cut = f"{m['file']},{m['ext']},{left},{m['chunk']}"
+            if m['ext'] != 'steer' and start is not None and int(start) > 0:
+                cut += f',{start}'
+            out.append(cut)
+        break
+    return out
 
 
 def _trial_spec(ds):

@@ -28,7 +28,8 @@ Resolution policy (never guess):
 - **Sample**: the stored ``sample_name``, else the single-particle angle
   derived from the path; empty means the configuration has no variant.
 """
-from .physics_match import _KNOWN_AREAS, derive_evgen, single_particle_angle
+from .physics_match import (_KNOWN_AREAS, _NAMED_BUILDS, derive_evgen,
+                            single_particle_angle)
 
 
 def _source_path(dataset):
@@ -45,7 +46,9 @@ def _source_path(dataset):
         # physics grammar dot-separated. Dot-splitting fragments dotted
         # version tokens (pythia8.316-1.0 -> pythia8, 316-1, 0); a pure
         # version fragment re-merges into its predecessor, restoring the
-        # slash-path segment shape. Non-version tokens (100MeV, 18x275,
+        # slash-path segment shape. A named build's version is its own
+        # segment in that shape (pythia6-eic/1.0.0), so the fragment after
+        # a named build starts one. Non-version tokens (100MeV, 18x275,
         # q2_1to10) never match the fragment pattern.
         import re
         parts = path.split('.')
@@ -53,7 +56,8 @@ def _source_path(dataset):
             if token in _KNOWN_AREAS:
                 segments = []
                 for part in parts[i:]:
-                    if segments and re.fullmatch(r'\d+(?:-\d+)*', part):
+                    if (segments and re.fullmatch(r'\d+(?:-\d+)*', part)
+                            and segments[-1].lower() not in _NAMED_BUILDS):
                         segments[-1] += '.' + part
                     else:
                         segments.append(part)
@@ -302,11 +306,13 @@ _SUMMARY_PARAMS = ('particle', 'final_state', 'state', 'channel', 'decay_mode',
                    'mass', 'beam_config', 'polarization', 'beam_polarization')
 
 
-def summary(pc):
+def summary(pc, requestors=True):
     """One line saying what a physics configuration is, for display beside
     its label: the physics tag's process and defining parameters, beams,
-    Q2 range, the generator, sample, background and requesting groups.
-    ``pc`` is a PhysicsConfig with physics_tag and background_tag loaded."""
+    Q2 range, the generator, sample, background and requesting groups
+    (left out with ``requestors=False``, for a surface that shows the
+    groups itself). ``pc`` is a PhysicsConfig with physics_tag and
+    background_tag loaded."""
     import re
     p = (pc.physics_tag.parameters if pc.physics_tag_id else {}) or {}
     parts = [str(p.get('process') or pc.physics_tag.tag_label)]
@@ -327,6 +333,6 @@ def summary(pc):
                          pc.background_tag.tag_label if pc.background_tag_id else '') if x]
     if extra:
         line += ' · ' + ', '.join(extra)
-    if pc.requestors:
+    if requestors and pc.requestors:
         line += ' · ' + ', '.join(pc.requestors)
     return line

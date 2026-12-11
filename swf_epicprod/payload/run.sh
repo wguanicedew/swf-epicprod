@@ -326,6 +326,12 @@ fi
 if [ -n "${EPICPROD_CHUNK_LABEL:-}" ]; then
   TASK=".${EPICPROD_CHUNK_LABEL}"
 fi
+# A unit placed into its file (EPICPROD_SWITCH_ES_INPUT_OFFSET) draws its
+# seed from the chunk of its position in the file (resident_unit.seed_chunk),
+# as a task reading the file from its start would; its names keep its chunk.
+if [ -n "${EPICPROD_SEED_CHUNK:-}" ]; then
+  SEED=$((10#${EPICPROD_SEED_CHUNK}+1))
+fi
 # A particle gun's chunks draw their own random streams, on by default
 # since 0.25.1 (docs/EPICPROD_INTERNAL_EVGEN.md, Single-particle guns;
 # EPICPROD_SWITCH_PARTICLE_GUN=0 turns the gun off): with chunk + 1
@@ -355,9 +361,10 @@ XRDWBASE=${XRDWBASE:-"/eic/eic2/EPIC"}
 
 # XRD Read locations (allow for empty URL override). JLab's read-only
 # OSDF origin on dtn2304, replacing dtn2201 (dtn-eic), decommissioned
-# 2026-10-01 (payload 0.21.7); the volatile area's path there differs.
+# 2026-10-01 (payload 0.21.7). The base is the area EIC-XRD serves,
+# /cache (payload 0.25.40; /volatile before, EIC-XRD's former prefix).
 XRDRURL=${XRDRURL-"root://dtn2304.jlab.org:8443/"}
-XRDRBASE=${XRDRBASE:-"/jlab-osdf-ro/eic/EPIC/volatile"}
+XRDRBASE=${XRDRBASE:-"/jlab-osdf-ro/eic/EPIC/cache"}
 
 # Local temp dir
 echo "SLURM_TMPDIR=${SLURM_TMPDIR:-}"
@@ -449,6 +456,15 @@ mkdir -p ${LOG_TEMP}
 if [ "${OUT_RSE:-EIC-XRD}" == "${STASH_RSE:-BNL-XRD}" ]; then
   export LANDING_WRITE_DOOR="${STASH_DOOR:-root://epicxrd1.sdcc.bnl.gov:1094}"
 fi
+# The storage token the job's outputs will need, asked for before any work
+# (EPICPROD_SWITCH_LANDING_TOKEN; docs/EPICPROD_PAYLOAD.md, exit code 90):
+# one at the stash's door, under the task's RECO directory.
+# The PanDA server mints it through CILogon, as the JLab Rucio server mints
+# the upload's; on 2026-12-04 CILogon refused both, twice, and some 9,000
+# jobs ran their payloads and then failed at upload.
+export LANDING_TOKEN_DOOR="${STASH_DOOR:-root://epicxrd1.sdcc.bnl.gov:1094}"
+export LANDING_TOKEN_PATH="${STASH_PREFIX:-/eic/EPIC}/RECO/${TAG}"
+export LANDING_TOKEN_BASE="${STASH_TOKEN_BASE:-}"
 stage landing start
 if LANDING_OUT=$(python $SCRIPT_DIR/landing_check.py 2>&1); then
   LANDING_RC=0
@@ -468,6 +484,12 @@ elif [ "${LANDING_RC}" -eq 5 ]; then
   REPORT_NOTE="write door refused with an expired certificate: ${LANDING_REASON}"
   echo "ERROR: the write door's certificate has expired; no work started. ${LANDING_REASON}"
   exit 86
+elif [ "${LANDING_RC}" -eq 6 ]; then
+  LANDING_REASON=$(echo "${LANDING_OUT}" | grep FAILED | head -1)
+  stage landing decline "${LANDING_REASON}"
+  REPORT_NOTE="storage token refused (CILogon): ${LANDING_REASON}"
+  echo "ERROR: the PanDA server refused the storage token; no work started. ${LANDING_REASON}"
+  exit 90
 elif [ "${LANDING_RC}" -ne 0 ]; then
   stage landing ok "check did not run (exit ${LANDING_RC}); proceeding"
 else
@@ -537,6 +559,10 @@ if [ "${EVGEN_INTERNAL:-false}" == "true" ]; then
 fi
 
 stage input start
+# Where the input file's events start for this job: the row's skip into
+# the source, or 0 when the job's own events were copied to its disk.
+INPUT_SKIP_N_EVENTS=${SKIP_N_EVENTS}
+INPUT_STAGE_NOTE=""
 if [ "${EVGEN_INTERNAL:-false}" == "true" ]; then
   # The sample generated above, in the place a streamed one is read from.
   INPUT_FILE=${EVGEN_LOCAL}
@@ -584,6 +610,59 @@ elif [[ "$EXTENSION" == "hepmc3.tree.root" ]]; then
   fi
   # Define location on xrootd from where to stream input file from
   INPUT_FILE=${XRDRURL}/${XRDRBASE}/${INPUT_FILE}
+  # The job's own events copied to its disk (EPICPROD_SWITCH_INPUT_COPY, on
+  # by default since payload 0.25.43; =0 streams; docs/EPICPROD_PAYLOAD.md
+  # item 29). A streamed read can fail at a TLS
+  # handshake minutes into the job, and npsim then dies on the tree it
+  # could not read (finding f-20, SU-ITS). Here the row's events are read
+  # before any work, through the Event Service's checked extraction
+  # (es/evgen_ranges.py: each event's content compared with the source's),
+  # up to three attempts; the merger and npsim then read the copy from its
+  # first event. A frequency-driven signal (SIGNAL_FREQ above 0 with
+  # background) draws an open number of events, and an image that cannot
+  # run the extraction (its exit 3, or 126/127 from the shell) says nothing
+  # about the input: both stream, as before. Three failed attempts exit 89
+  # with nothing started.
+  if [ "${EPICPROD_SWITCH_INPUT_COPY:-1}" = 1 ]; then
+    if [ -n "${BG_FILES:-}" ] && [ "${SIGNAL_FREQ:-0}" != 0 ]; then
+      INPUT_STAGE_NOTE="streamed: signal frequency ${SIGNAL_FREQ} draws an open number of events"
+    else
+      INPUT_RANGE=${INPUT_DIR}/$(basename ${INPUT_FILE} .hepmc3.tree.root).events.hepmc3
+      INPUT_COPY_LOG=${LOG_TEMP}/${TASKNAME}.input.log
+      INPUT_COPY_RC=1
+      INPUT_COPY_ERR=""
+      for attempt in 1 2 3; do
+        rm -f "${INPUT_RANGE}" "${INPUT_RANGE}.json" "${INPUT_RANGE}".*.tmp
+        echo "$(date -u +%Y-%m-%dT%H:%M:%SZ) input copy attempt ${attempt}: ${EVENTS_PER_TASK} events from ${SKIP_N_EVENTS}" >> "${INPUT_COPY_LOG}"
+        if monitor input timeout "${INPUT_COPY_TIMEOUT_S:-300}" python $SCRIPT_DIR/es/evgen_ranges.py \
+             --input "${INPUT_FILE}" --first-event "${SKIP_N_EVENTS}" --events "${EVENTS_PER_TASK}" \
+             --output "${INPUT_RANGE}" >> "${INPUT_COPY_LOG}" 2>&1; then
+          INPUT_COPY_RC=0
+          break
+        else
+          INPUT_COPY_RC=$?
+        fi
+        INPUT_COPY_ERR=$(grep -E 'Error|ERROR|FATAL|unavailable|expected' "${INPUT_COPY_LOG}" | tail -1 | cut -c1-200 || true)
+        echo "input copy attempt ${attempt} exited ${INPUT_COPY_RC}: ${INPUT_COPY_ERR}"
+        case "${INPUT_COPY_RC}" in 3|126|127) INPUT_COPY_RC=3; break ;; esac
+        if [ "${attempt}" -lt 3 ]; then sleep $((attempt * ${INPUT_COPY_RETRY_S:-20})); fi
+      done
+      if [ "${INPUT_COPY_RC}" -eq 0 ]; then
+        INPUT_FILE=${INPUT_RANGE}
+        INPUT_SKIP_N_EVENTS=0
+        INPUT_STAGE_NOTE="copied ${EVENTS_PER_TASK} events from ${SKIP_N_EVENTS}, attempt ${attempt}"
+        echo "input: ${INPUT_STAGE_NOTE} to ${INPUT_FILE}"
+      elif [ "${INPUT_COPY_RC}" -eq 3 ]; then
+        INPUT_STAGE_NOTE="streamed: extraction unavailable in this image"
+        echo "input copy unavailable in this image; streaming: ${INPUT_COPY_ERR}"
+      else
+        stage input fail "input events not copied, three attempts: ${INPUT_COPY_ERR}"
+        REPORT_NOTE="input events not copied from the door, three attempts: ${INPUT_COPY_ERR}"
+        echo "ERROR: the job's input events could not be copied; no work started."
+        exit 89
+      fi
+    fi
+  fi
 else
   # Copy input file from xrootd (a hand-written single-particle steering
   # file). The copy lands in INPUT_DIR, under TMPDIR since 2026-10-25, not
@@ -593,7 +672,7 @@ else
   monitor input xrdcp -f ${XRDRURL}/${XRDRBASE}/${INPUT_FILE} ${INPUT_DIR}
   INPUT_FILE=${INPUT_DIR}/$(basename ${INPUT_FILE})
 fi
-stage input ok
+stage input ok ${INPUT_STAGE_NOTE:+"${INPUT_STAGE_NOTE}"}
 
 # Output file names
 #
@@ -858,7 +937,7 @@ if [[ "$EXTENSION" == "hepmc3.tree.root" ]]; then
         --frames ${EVENTS_PER_TASK} \
         --window ${INTEGRATION_WINDOW} \
         --output ${MERGED_FILE} \
-        --signal ${INPUT_FILE} ${SIGNAL_FREQ:-0} ${SKIP_N_EVENTS} ${SIGNAL_STATUS:-0} \
+        --signal ${INPUT_FILE} ${SIGNAL_FREQ:-0} ${INPUT_SKIP_N_EVENTS} ${SIGNAL_STATUS:-0} \
         ${BG_ARGS[@]+"${BG_ARGS[@]}"}
 
     } 2>&1 | tee ${LOG_TEMP}/${TASKNAME}.${BG_MERGER}.log | tail -n1000
@@ -878,6 +957,7 @@ if [[ "$EXTENSION" == "hepmc3.tree.root" ]]; then
     INPUT_FILE=${FULL_TEMP}/${TASKNAME}.hepmc3.tree.root
     # Don't skip events on the background merged file
     SKIP_N_EVENTS=0
+    INPUT_SKIP_N_EVENTS=0
   else
     echo "No background mixing will be performed since no sources are provided"
   fi
@@ -931,7 +1011,7 @@ stage simulation start "${EVENTS_PER_TASK:-?} events${GUN_SEED_NOTE}"
   if [[ "$EXTENSION" == "hepmc3.tree.root" ]]; then
     uncommon_flags=(
       --runType batch
-      --skipNEvents ${SKIP_N_EVENTS}
+      --skipNEvents ${INPUT_SKIP_N_EVENTS}
       --hepmc3.useHepMC3 ${USEHEPMC3:-true}
       --physics.alternativeStableStatuses "${STABLE_STATUSES}"
       --physics.alternativeDecayStatuses "${DECAY_STATUSES}"
@@ -1279,6 +1359,14 @@ if [ "${COPYFULL:-false}" == "true" ] ; then
            "${FULL_DID}" "JLab registration failed (exit ${REG_RC})"; then
       echo "FULL could not be registered at JLab and is stashed at BNL."
       REPORT_NOTE="output stashed at BNL; the registrar owes its JLab registration"
+    elif [ "${STASH_TOKEN_REFUSED:-0}" = "1" ] && [ "${EPICPROD_SWITCH_LANDING_TOKEN:-1}" = "1" ]; then
+      # The stash's storage token refused as well: CILogon's refusal, its
+      # own code (docs/EPICPROD_PAYLOAD.md, exit code 91), under the landing
+      # token's switch.
+      echo "ERROR: Rucio registration failed for FULL file and the PanDA server refused the stash's storage token."
+      REPORT_NOTE="storage token refused (CILogon) at upload"
+      stage registration fail "FULL: storage token refused"
+      exit 91
     else
       echo "ERROR: Rucio registration failed for FULL file and the stash refused it too."
       stage registration fail FULL
@@ -1355,12 +1443,12 @@ if [ "${COPYRECO:-false}" == "true" ] ; then
       jq -n --slurpfile npsim "${EPICPROD_UNIT_TEMPLATE}.npsim.json" \
             --slurpfile handoff "${EPICPROD_RECO_HANDOFF}/${TASKNAME}.handoff.json" \
             --arg taskname "${TASKNAME}" --arg task "${TASK}" --arg chunk "${4:-}" \
-            --arg label "${EPICPROD_CHUNK_LABEL:-}" --arg seed "${SEED}" --arg skip "${SKIP_N_EVENTS}" \
+            --arg seed_chunk "${EPICPROD_SEED_CHUNK:-}" --arg label "${EPICPROD_CHUNK_LABEL:-}" --arg seed "${SEED}" --arg skip "${SKIP_N_EVENTS}" \
             --arg events "${EVENTS_PER_TASK}" --arg gun_stem_hash "${GUN_STEM_HASH:-}" \
             --arg gun_events "${EPICPROD_SWITCH_ES_GUN_EVENTS:-0}" \
             --arg full_dir "${FULL_DIR}" --arg reco_dir "${RECO_DIR}" \
             --arg full_events "${FULL_EVENTS:-}" --arg reco_events "${RECO_EVENTS:-}" \
-            '{version: 1, taskname: $taskname, task: $task, chunk: $chunk, label: $label,
+            '{version: 1, taskname: $taskname, task: $task, chunk: $chunk, seed_chunk: $seed_chunk, label: $label,
               seed: ($seed | tonumber), skip: ($skip | tonumber), events: ($events | tonumber),
               gun_stem_hash: $gun_stem_hash, gun_events: ($gun_events == "1"),
               full_dir: $full_dir, reco_dir: $reco_dir,
@@ -1406,6 +1494,11 @@ if [ "${COPYRECO:-false}" == "true" ] ; then
            "${RECO_DID}" "JLab registration failed (exit ${REG_RC})"; then
       echo "RECO could not be registered at JLab and is stashed at BNL."
       REPORT_NOTE="output stashed at BNL; the registrar owes its JLab registration"
+    elif [ "${STASH_TOKEN_REFUSED:-0}" = "1" ] && [ "${EPICPROD_SWITCH_LANDING_TOKEN:-1}" = "1" ]; then
+      echo "ERROR: Rucio registration failed for RECO file and the PanDA server refused the stash's storage token."
+      REPORT_NOTE="storage token refused (CILogon) at upload"
+      stage registration fail "RECO: storage token refused"
+      exit 91
     else
       echo "ERROR: Rucio registration failed for RECO file and the stash refused it too."
       stage registration fail RECO

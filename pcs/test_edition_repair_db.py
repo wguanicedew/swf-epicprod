@@ -13,7 +13,8 @@ from django.core.exceptions import ValidationError
 from django.db import connection, transaction
 from django.test import TestCase, TransactionTestCase
 
-from pcs.edition_repair import apply_rebind, lock_scope, plan_rebind
+from pcs.edition_repair import (apply_clear_sample, apply_rebind, lock_scope,
+                                plan_clear_sample, plan_rebind)
 from pcs.models import (Dataset, EvgenTag, PhysicsCategory, PhysicsConfig,
                         PhysicsTag, RecoTag, SimuTag)
 
@@ -149,6 +150,130 @@ class ApplyRebindTests(RepairFixture, TestCase):
             apply_rebind([self.old.label, 'pc999999'], actor='owner', reason='r',
                          expect_editions=2)
         self.assert_nothing_written()
+
+
+class ClearSampleTests(RepairFixture, TestCase):
+    """The sample is cleared by direct update: the name loses it, the
+    configuration binding stays, and the rebind that follows moves the
+    editions whole. The real derivation runs; the sample is part of the
+    configuration key."""
+
+    def setUp(self):
+        self.make_tags()
+        self.editions = [self.sampled('a'), self.sampled('b')]
+        self.old = self.editions[0].physics_config
+
+    def make_tags(self):
+        category, _ = PhysicsCategory.objects.get_or_create(
+            digit=1, defaults={'name': 'Test', 'created_by': 'owner'})
+        self.p = PhysicsTag.objects.create(tag_number=next(NUMBERS), category=category,
+                                           created_by='owner')
+        self.e = EvgenTag.objects.create(
+            tag_number=next(NUMBERS), created_by='owner',
+            parameters={'generator': 'gen', 'generator_version': '1.0'})
+        self.s0 = SimuTag.objects.create(tag_number=next(NUMBERS), created_by='owner')
+        self.r = RecoTag.objects.create(tag_number=next(NUMBERS), created_by='owner')
+
+    def sampled(self, config, sample='rel_1.0.0.18x275'):
+        ds = Dataset(detector_version='26.07.1', detector_config=config,
+                     physics_tag=self.p, evgen_tag=self.e, simu_tag=self.s0,
+                     reco_tag=self.r, sample_name=sample, created_by='owner')
+        ds.save()
+        return ds
+
+    def pks(self):
+        return [ds.pk for ds in self.editions]
+
+    def test_clear_keeps_the_configuration_and_drops_the_name_segment(self):
+        before = {ds.pk: ds.composed_name for ds in self.editions}
+        apply_clear_sample(self.pks(), actor='owner', reason='sample separates nothing')
+        for ds in Dataset.objects.filter(pk__in=self.pks()):
+            self.assertEqual(ds.sample_name, '')
+            self.assertEqual(ds.composed_name,
+                             before[ds.pk].removesuffix('.rel_1.0.0.18x275'))
+            self.assertEqual(ds.composed_name, ds.build_dataset_name())
+            self.assertEqual(ds.physics_config_id, self.old.pk)
+            change = ds.metadata['rebind'][-1]
+            self.assertEqual(change['name_before'], before[ds.pk])
+            self.assertEqual((change['from'], change['to'], change['by']),
+                             ({'sample': 'rel_1.0.0.18x275'}, {'sample': ''}, 'owner'))
+
+    def test_rebind_after_the_clear_is_one_whole_move(self):
+        apply_clear_sample(self.pks(), actor='owner', reason='r')
+        names = {ds.pk: ds.composed_name
+                 for ds in Dataset.objects.filter(pk__in=self.pks())}
+        plan, moved = apply_rebind([self.old.label], actor='owner', reason='r',
+                                   expect_editions=2)
+        new = PhysicsConfig.objects.get(label=moved[self.old.label])
+        self.assertEqual(new.sample_name, '')
+        for ds in Dataset.objects.filter(pk__in=self.pks()):
+            self.assertEqual(ds.physics_config_id, new.pk)
+            self.assertEqual(ds.composed_name, names[ds.pk])
+        self.assertEqual(PhysicsConfig.objects.get(pk=self.old.pk).lifecycle,
+                         'superseded')
+
+    def test_a_save_instead_would_empty_the_old_configuration(self):
+        """Why the clear is not a save: the save binds the new
+        configuration at once, and the rebind then refuses the old one."""
+        for ds in self.editions:
+            ds.sample_name = ''
+            ds.save()
+        self.assertEqual(plan_rebind([self.old.label])[0]['outcome'], 'empty')
+
+    def test_refusals_write_nothing(self):
+        holder = self.sampled('a', sample='')
+        plain = self.sampled('c', sample='')
+        cases = {
+            'name held by another edition': self.pks(),
+            'no sample': [plain.pk],
+            'unknown edition': [self.editions[1].pk, 999999],
+            'no actor': [self.editions[1].pk],
+        }
+        for name, pks in cases.items():
+            with self.subTest(name):
+                actor = '' if name == 'no actor' else 'owner'
+                with self.assertRaises(ValidationError):
+                    apply_clear_sample(pks, actor=actor, reason='r')
+                for ds in Dataset.objects.filter(pk__in=self.pks()):
+                    self.assertEqual(ds.sample_name, 'rel_1.0.0.18x275')
+                    self.assertNotIn('rebind', ds.metadata or {})
+        problems = plan_clear_sample(self.pks())[0]['problems']
+        self.assertEqual(problems, [f'{holder.composed_name} is already edition '
+                                    f'{holder.pk}'])
+
+    def test_request_anchored_on_the_former_name_follows_it(self):
+        from pcs.models import ProdRequest
+        ds = self.editions[0]
+        fields = {f.name for f in ProdRequest._meta.get_fields()}
+        extra = {'created_by': 'owner'} if 'created_by' in fields else {}
+        req = ProdRequest.objects.create(
+            data={'physics_config_anchor': ds.composed_name}, **extra)
+        apply_clear_sample([ds.pk], actor='owner', reason='r')
+        self.assertEqual(
+            ProdRequest.objects.get(pk=req.pk).data['physics_config_anchor'],
+            Dataset.objects.get(pk=ds.pk).composed_name)
+
+    def test_drifted_name_and_block_rows_are_refused(self):
+        drifted, blocks = self.editions
+        Dataset.objects.filter(pk=drifted.pk).update(composed_name='other.name')
+        sibling = Dataset(dataset_name=blocks.dataset_name, block_num=2,
+                          detector_version='26.07.1', detector_config='b',
+                          physics_tag=self.p, evgen_tag=self.e, simu_tag=self.s0,
+                          reco_tag=self.r, sample_name=blocks.sample_name,
+                          created_by='owner')
+        sibling.save()
+        plan = plan_clear_sample(self.pks())
+        self.assertEqual(plan[0]['problems'],
+                         ['stored name other.name is not the name its tags compose'])
+        self.assertIn('has block rows; they share the name and are not handled',
+                      plan[1]['problems'])
+
+    def test_two_named_editions_may_not_take_one_name(self):
+        twin = self.sampled('a', sample='rel_1.0.0.10x275')
+        plan = plan_clear_sample([self.editions[0].pk, twin.pk])
+        self.assertEqual(plan[0]['problems'], [])
+        self.assertEqual(plan[1]['problems'], [
+            f"{plan[1]['new_name']} would also be edition {self.editions[0].pk}"])
 
 
 @patch('pcs.physics_config.physics_config_key', fake_key)

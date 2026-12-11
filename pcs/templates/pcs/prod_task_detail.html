@@ -310,12 +310,12 @@ if (btnRegen) btnRegen.addEventListener('click', function() {
         .then(data => { location.reload(); });
 });
 const btnResetSubmission = document.getElementById('btn-reset-submission');
-if (btnResetSubmission) btnResetSubmission.addEventListener('click', function() {
-    if (!confirm('Reset submission on "{{ task.composed_name|escapejs }}"? This detaches PanDA Task {{ task.panda_task_id }} and returns the task to draft so it can be re-submitted. It does not stop or delete the PanDA task itself.')) return;
+if (btnResetSubmission) btnResetSubmission.addEventListener('click', async function() {
+    if (!(await swfDialog.confirm('Reset submission on "{{ task.composed_name|escapejs }}"? This detaches PanDA Task {{ task.panda_task_id }} and returns the task to draft so it can be re-submitted. It does not stop or delete the PanDA task itself.'))) return;
     fetch('/swf-monitor/pcs/api/prod-tasks/{{ task.composed_name|urlencode }}/reset-submission/', {
         method: 'POST', headers: {'Content-Type': 'application/json', 'X-CSRFToken': '{{ csrf_token }}'}
     }).then(r => r.json().then(d => ({ok: r.ok, d})))
-      .then(({ok, d}) => { if (ok) location.reload(); else alert(d.detail || 'Reset failed'); });
+      .then(async ({ok, d}) => { if (ok) location.reload(); else await swfDialog.alert(d.detail || 'Reset failed'); });
 });
 
 const btnSubmitTask = document.getElementById('btn-submit-task');
@@ -344,14 +344,14 @@ function pollForSubmittedTask(attemptsLeft) {
             });
     }, 10000);
 }
-if (btnSubmitTask) btnSubmitTask.addEventListener('click', function() {
-    if (!confirm('Submit "{{ task.composed_name|escapejs }}"? It goes into the ready buffer, and the pressure front submits it to PanDA when a production queue is healthy and has room.')) return;
+if (btnSubmitTask) btnSubmitTask.addEventListener('click', async function() {
+    if (!(await swfDialog.confirm('Submit "{{ task.composed_name|escapejs }}"? It goes into the ready buffer, and the pressure front submits it to PanDA when a production queue is healthy and has room.'))) return;
     btnSubmitTask.disabled = true;
     btnSubmitTask.textContent = 'Submitting...';
     fetch('/swf-monitor/pcs/api/prod-tasks/{{ task.composed_name|urlencode }}/submit/', {
         method: 'POST', headers: {'Content-Type': 'application/json', 'X-CSRFToken': '{{ csrf_token }}'}
     }).then(r => r.json().then(d => ({ok: r.ok, d})))
-      .then(({ok, d}) => {
+      .then(async ({ok, d}) => {
           if (ok && d.queued) {
               // In the ready buffer: the pressure front submits it when a queue has room.
               btnSubmitTask.textContent = 'In the ready buffer' + (d.queued.site ? ' for ' + d.queued.site : '');
@@ -360,7 +360,7 @@ if (btnSubmitTask) btnSubmitTask.addEventListener('click', function() {
               if (submitPollTimer) clearTimeout(submitPollTimer);
               pollForSubmittedTask(30);
           } else {
-              alert(d.detail || 'Submit failed');
+              await swfDialog.alert(d.detail || 'Submit failed');
               btnSubmitTask.disabled = false;
               btnSubmitTask.textContent = 'Submit to PanDA';
           }
@@ -368,13 +368,13 @@ if (btnSubmitTask) btnSubmitTask.addEventListener('click', function() {
 });
 
 const btnLock = document.getElementById('btn-lock');
-if (btnLock) btnLock.addEventListener('click', function() {
-    if (!confirm('Lock "{{ task.composed_name|escapejs }}"? It becomes ready for submission and can no longer be edited. This cannot be undone.')) return;
+if (btnLock) btnLock.addEventListener('click', async function() {
+    if (!(await swfDialog.confirm('Lock "{{ task.composed_name|escapejs }}"? It becomes ready for submission and can no longer be edited. This cannot be undone.'))) return;
     fetch('/swf-monitor/pcs/api/prod-tasks/{{ task.composed_name|urlencode }}/lock/', {
         method: 'POST',
         headers: {'Content-Type': 'application/json', 'X-CSRFToken': '{{ csrf_token }}'},
     }).then(r => r.json().then(d => ({ok: r.ok, d})))
-      .then(({ok, d}) => { if (ok) location.reload(); else alert(d.detail || 'Lock failed'); });
+      .then(async ({ok, d}) => { if (ok) location.reload(); else await swfDialog.alert(d.detail || 'Lock failed'); });
 });
 </script>
 {% endblock %}

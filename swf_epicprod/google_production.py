@@ -38,7 +38,7 @@ SHAPE = dict(unit_events=250, range_events=10, batch_channel=True,
              close_s=300, deadline_s=14100,
              margin_s=600, memory_mb_per_core=6000, slots='auto', pilot_cores=14,
              resident_sim=True, resident_unit=True, fast_merge=True,
-             report_barrier=True, reco_pool=3, reco_async=True)
+             report_barrier=True, reco_pool=3, reco_async=True, fatal_ranges=True)
 
 
 def seed_intervals(stem, count):

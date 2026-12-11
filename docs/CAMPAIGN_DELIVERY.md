@@ -97,7 +97,12 @@ full file inventory is read from Rucio with per-file registration
 times and sizes, locations are mapped to physics configurations
 through the PCS task output records, events are joined from the
 measurement store, and every complete ET day through yesterday is
-written, replacing the previous build. Full reconstruction on every
+written, replacing the previous build. A file DID's registration time
+and size do not change, so the build takes them from the previous
+build's delivery basis for the files it holds and reads them from Rucio
+only for the rest, four bulk-metadata requests at a time
+(`BULK_CONNECTIONS`); read one request at a time for every file, they
+took 45 of the build's 58 minutes on 2026-12-02. Full reconstruction on every
 run means newly measured events, newly mapped locations, and revised
 denominators refine the entire history, and a missed night is covered
 by the next run with no cursor state. The rebuild covers every
@@ -116,11 +121,32 @@ attached set is read once per build and the rest is left out. A
 manifest row is counted once: a RECO file is keyed to its row as the
 residual keys it (`pcs.commands.reco_row_key`: version, configuration,
 input directory, stem, chunk, the same below every try segment and
-with or without a diverted registration's mark after the chunk), and
-where more than one attempt of a version delivered the row, the
-earliest-registered copy stands and the later copies are left out of
+with or without a diverted registration's mark after the chunk; a
+prefixed task's files are keyed with the prefix of the task whose
+output record holds the location, `delivery_daily.output_prefixes`), and
+where more than one try of a version delivered the row, the copy of the
+latest try stands and the copies of earlier tries are left out of
 files, bytes and events (2,098 Upsilon rows in 26.07.1, each in a base
-dataset and one rerun's). Unmapped locations, files not resolving to a
+dataset and one rerun's). A try is a collection of files and a file may
+be run again in a later one, so the rule is per row: the try is the
+path's `tryN` segment, 1 without one (`pcs.commands.reco_row_try`); a
+row only one try delivered stands as it is; two copies of a row in one
+try are settled by registration, the later standing. A row therefore
+arrives in the record on the day its latest try's copy was registered,
+and leaves the earlier day it was counted on. Three bounds keep a later
+copy from taking a row, or its events, out of the record: a copy
+registered on the day the build runs, a day the record does not write
+yet, supersedes nothing until the next build; a copy at a location no
+task output maps never stands over a copy at a mapped one; and a copy
+with no measured events never stands over a measured copy of its row,
+so the row keeps the events it was counted with until the latest try's
+copy is measured, and moves to that copy's day at the next build after.
+Rows are matched by chunk
+number, which rests on a production rule: a rerun keeps the chunk size
+of the tries before it. A rerun with another chunk size would replace
+the rows it shares by number and leave the earlier try's other rows, so
+the events of that input would over-count; the record does not detect
+it. Unmapped locations, files not resolving to a
 target campaign, unattached DIDs and duplicate row copies are counted
 in the build summary, never dropped silently.
 
@@ -176,6 +202,14 @@ or a sandbox row, and its files take no part in the size classes. The
 statements above about the field being unpopulated describe the data
 produced before that date, which the other tiers exist for.
 
+The bulk metadata read covers only the files without a final count
+(`reported` or `measured`): a final row is never rewritten, so its file
+is not read again. On 2026-12-05 the re-read of all 3.1 million delivered
+files took 50 of the nightly run's 55 minutes against its 60-minute
+limit. A location's latest activity, which orders the run and decides
+dormancy, takes its final files from the store, at the time each was
+recorded.
+
 The `sandbox` provenance is the planned count from the submission
 itself, available for the production team's PanDA path: the task's
 sandbox on the PanDA server carries the submission CSV, one row per job
@@ -205,6 +239,51 @@ cumulative `events`, and an explicit `unmeasured_files` count — event
 sums are floors wherever measurement is incomplete, and the campaign
 view states that coverage. Catalog totals cross-check the assignment
 per location.
+
+### The delivery basis
+
+The daily record keeps counts; the delivery basis keeps the files those
+counts were summed from. Each applied rebuild writes it from the same
+inventory, after the record: one row per delivered file of a mapped
+location (`swf_epicprod.analytics.delivery_basis`, store
+`/data/wenauseic/swf-delivery/delivery_basis.sqlite`), with its dataset,
+campaign, configuration, edition, registration day, size, events, and
+its standing in the count:
+
+| Standing | Meaning |
+|---|---|
+| `counted` | In the count. A counted file with no measured events adds none. |
+| `superseded` | A copy of a manifest row that another copy stands for: a later try's, within one try the one registered later, or a measured copy where this one has no measured events. Left out. |
+| `after_record` | Registered after the last complete day the record covers; joins the count at the next rebuild. |
+
+The counted events of a configuration and edition, summed from the
+store, equal the record's per-edition count of the same build. Files of
+a location no task output maps are in no configuration's count and are
+not stored. The store is rewritten whole and swapped in with one rename.
+The next build reads each stored file's registration time and size from
+it (`delivery_basis.registrations`); an unreadable store is reported and
+the build reads every file's from Rucio.
+A failure to write it is reported in the rebuild's summary
+(`basis_error`) and leaves the record as written.
+
+The page of a delivered count (`pcs/status-grids/basis/`) also names the
+EVGEN input of the tasks behind the count
+(`delivery_basis.evgen_sources`). The tasks are those with an output at
+one of the count's datasets, as the record maps a location to a
+configuration; a particle-gun task reads no EVGEN file and is left out.
+A task's input is the matched Rucio datasets on its own record or, for a
+RECO or FULL edition, on the EVGEN record with the same physics tag,
+EVGEN tag and sample name, each linked to its Rucio page; a task with
+no match gives the /EVGEN path of its request or of that EVGEN record,
+marked as not matched in Rucio. The looser fallback `ProdTask.inputs`
+takes, an EVGEN record with the same two tags whatever its sample, is
+not used here.
+
+It is the tasks' input as PCS resolves it at the request, not a record
+of what each file was made from, and it is not in the store. A task
+with an event target reads its datasets in name order and stops at the
+target, so it may have read only the first, and the match is the
+current one, which a later EVGEN registration can extend.
 
 ## PCS extensions
 
@@ -312,9 +391,11 @@ by-priority table carrying the rest.
    where set, visibly missing where not. This page is the curation
    surface for the denominator (per-row entry, bulk prefill for the
    backfill) and makes campaign membership explicit before production
-   exists. The list of PCs with targets constitutes the campaign's
-   machine-readable production plan and the input to future
-   automation. For a campaign the completion record covers, each row
+   exists. Targets are set by the physics analysis coordinators and
+   operations, as priorities are (swf-monitor docs/AUTHORITY.md); other
+   accounts see them without the controls. The list of PCs with targets
+   constitutes the campaign's machine-readable production plan and the
+   input to future automation. For a campaign the completion record covers, each row
    also carries request priority, delivered events, completion
    fraction, and status (complete / below target / not started / no
    target), with priority and status filter rows — joined from the
@@ -325,8 +406,8 @@ by-priority table carrying the rest.
    A background-mixed configuration's row names its background tag in
    the configuration cell (Torre Wenaus, 2026-10-22, on Sakib Rahman's
    report that the plan did not tell the two apart): its physics,
-   process, beam, Q² and generator columns read as its unmixed
-   sibling's.
+   process, beam, Q², additional details and generator columns read as
+   its unmixed sibling's.
    A row's link opens the configuration's current work: its newest
    task in the campaign that is not a past-output record, whichever
    edition it is on. The row's target and delivery stay those of its
@@ -381,7 +462,12 @@ by-priority table carrying the rest.
    segments, its grid beam energy against Q² range. A family binned in
    Bjorken x (`x_1e-4to1e-3`) runs one beam per species, so it is the path
    without its species, beam and x segments, its grid species and beam
-   (`ep_noradcor 9x130`) against x range. A single-particle
+   (`ep_noradcor 9x130`) against x range. Sibling families under one
+   generator version (`EXCLUSIVE/DDVCS_ABCONV/EpIC1.1.6-1.0/edecay/hminus`,
+   `.../mudecay/hplus`) are one grid: the family is the path through the
+   version with the segments its members share, and the segments that
+   differ lead the row (`edecay/hminus 10x100`); an x-binned family is not
+   merged with a Q² one. A single-particle
    family is the particle, its grid energy against angle. A cell is one
    EVGEN sample and reads delivered / target events on its latest edition
    with events delivered, which it names (a sample delivered on 26.07.1
@@ -391,8 +477,25 @@ by-priority table carrying the rest.
    (a configuration of the campaign with nothing delivered and its EVGEN
    sample not registered); a combination no sample or configuration
    names is grey. Registration is a second fact on the cell: a sample
-   delivered from an input never registered says so. The cell opens
-   the data page of that edition. A sample reaches its configuration
+   delivered from an input never registered says so. A cell with events
+   delivered opens the delivery basis of that configuration and edition
+   (`pcs/status-grids/basis/`): the Rucio datasets its count was summed
+   from, each with its counted files and events and the files left out,
+   then the file list, by dataset, as CSV, and as root:// addresses to
+   pass to an analysis (the counted files' replicas on the production
+   disk, `services.ROOT_URL_RSES`, looked up in JLab Rucio at the
+   request; a counted file with no available replica there is left out
+   of the list and has an empty address in the CSV that carries them).
+   That page shows only what
+   the count used and links the data page of that edition, where every
+   dataset of the configuration is listed. Another cell opens the data
+   page of that edition directly. `pc=` on the grids page opens the
+   family grid holding that configuration's cell and outlines the cell;
+   the find page (`pcs/find/`) links it, and the delivery basis of a
+   cell with events delivered, from every produced dataset's row in the
+   dataset's campaign and from every configuration Jev ranks in the
+   current campaign, read from the stored grids
+   (`status_grids.cells_by_configuration`). A sample reaches its configuration
    through the EVGEN-stage record that matched it in Rucio, through the
    produced output (`/RECO/<v>/<config>/<tail>` is made from
    `/EVGEN/<tail>`: the EVGEN convention map, retry segments folded),

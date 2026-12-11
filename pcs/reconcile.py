@@ -101,7 +101,7 @@ def reconcile_campaign_from_rucio(campaign_name, *, created_by=''):
     """
     from monitor_app.epicprod_logging import log_epicprod_action
 
-    from .physics_match import derive_physics
+    from .physics_match import K_TAG_PROCESSES, derive_physics
     from .services import (_decompose_past_did, _ensure_csvimport_anchors,
                            _extract_past_filters, _no_signal_physics_tag,
                            find_or_create_physics_tag, load_rucio_snapshot)
@@ -111,12 +111,28 @@ def reconcile_campaign_from_rucio(campaign_name, *, created_by=''):
     if not snapshot or not snapshot.get('campaigns'):
         return {'error': f'no Rucio snapshot for {campaign_name}'}
 
-    from .services import precreated_output_owners
+    from .services import (precreated_output_owners, production_sample_owner,
+                           production_sample_owners)
+    # One instance per owning task: _upsert_task_output rewrites the
+    # task's whole overrides from the instance it is given, so a second
+    # instance of the same task would save over the first one's entry.
+    owner_tasks = {}
+
+    def owner_task(name):
+        if name not in owner_tasks:
+            owner_tasks[name] = (ProdTask.objects.filter(name=name)
+                                 .order_by('pk').first())
+        return owner_tasks[name]
+
     precreated = {}
     for did, name in precreated_output_owners(campaign).items():
-        task = ProdTask.objects.filter(name=name).order_by('pk').first()
+        task = owner_task(name)
         if task is not None:
             precreated[did] = task
+    # A production sample's outputs, every try under its prefix, are its
+    # own; they are neither attached by their physics nor registered as
+    # past output (production_sample_owners).
+    samples = production_sample_owners(campaign)
 
     existing_by_location = {}
     for dataset in Dataset.objects.filter(campaign=campaign):
@@ -149,9 +165,14 @@ def reconcile_campaign_from_rucio(campaign_name, *, created_by=''):
             filters = _extract_past_filters(did)
 
             owner = precreated.get(did)
+            if owner is None:
+                name = production_sample_owner(did, samples)
+                if name:
+                    owner = owner_task(name)
             if owner is not None:
-                # PCS created this dataset at submission: the attempt's
-                # record attributes it, ahead of the physics derived from
+                # PCS created this dataset at submission, or it is under a
+                # production sample's prefix: that record attributes it,
+                # ahead of the physics derived from
                 # its path and of any placeholder row registered at it.
                 _upsert_task_output(
                     owner,
@@ -184,7 +205,7 @@ def reconcile_campaign_from_rucio(campaign_name, *, created_by=''):
             if derived is None:
                 unresolved.append(did)
                 continue
-            if derived.get('process') in ('BEAMGAS', 'SYNRAD'):
+            if derived.get('process') in K_TAG_PROCESSES:
                 physics_tag = _no_signal_physics_tag()
             else:
                 physics_tag, _ = find_or_create_physics_tag(

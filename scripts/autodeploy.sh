@@ -66,6 +66,13 @@ for t in "${TREES[@]}"; do
     [[ "$ahead" == 0 ]] || fail "$t has $ahead unpushed commit(s)"
 done
 
+# No page may use the browser's own alert, confirm or prompt; pages use the
+# base template's in-page swfDialog (Torre Wenaus, 2026-12-08: "absolutely
+# no browser popups anywhere ever"). One check serves both repositories.
+popups=$(/usr/bin/python3.11 "$MONITOR/scripts/check_page_scripts.py" \
+             "$REPO/pcs/templates" "$MONITOR/src" 2>&1) || \
+    fail "browser pop-ups in page templates ($(grep -c '^POPUP' <<<"$popups") call(s)); use swfDialog: $(grep -m3 '^POPUP' <<<"$popups" | tr '\n' ' ')"
+
 case "$kind" in
     ui|mcp)
         flags=(--ui)

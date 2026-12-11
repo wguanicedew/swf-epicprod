@@ -736,14 +736,14 @@
         const cancel = e.target.closest('#pcs-site-unqueue');
         if (!cancel) return;
         const t = allTasks.find(x => x.id === selectedItemId);
-        if (!t || !confirm(`Take "${taskComposedName(t)}" out of the ready buffer? Nothing is submitted.`)) return;
+        if (!t || !(await swfDialog.confirm(`Take "${taskComposedName(t)}" out of the ready buffer? Nothing is submitted.`))) return;
         cancel.disabled = true;
         const resp = await fetch(taskApiUrl(t, 'unqueue/'), {
             method: 'POST', headers: {'Content-Type': 'application/json', 'X-CSRFToken': csrfToken}, body: '{}'});
         if (!resp.ok) {
             let msg = `Cancel refused (HTTP ${resp.status})`;
             try { const d = await resp.json(); msg = d.detail || msg; } catch (_) {}
-            alert(msg);
+            await swfDialog.alert(msg);
             cancel.disabled = false;
             return;
         }
@@ -757,9 +757,9 @@
         if (!btn) return;
         const t = allTasks.find(x => x.id === selectedItemId);
         if (!t) return;
-        const reason = prompt(`Unplace "${taskComposedName(t)}"? The pressure front places it again on the next queue below its low mark.\n\nReason (recorded with the task):`);
+        const reason = (await swfDialog.prompt(`Unplace "${taskComposedName(t)}"? The pressure front places it again on the next queue below its low mark.\n\nReason (recorded with the task):`));
         if (reason === null) return;
-        if (!reason.trim()) { alert('Unplace needs a reason.'); return; }
+        if (!reason.trim()) { await swfDialog.alert('Unplace needs a reason.'); return; }
         btn.disabled = true;
         const resp = await fetch(taskApiUrl(t, 'unplace/'), {
             method: 'POST',
@@ -769,7 +769,7 @@
         let body = {};
         try { body = await resp.json(); } catch (_) {}
         if (!resp.ok) {
-            alert(`Unplace failed: ${body.detail || body.error || resp.status}`);
+            await swfDialog.alert(`Unplace failed: ${body.detail || body.error || resp.status}`);
             btn.disabled = false;
             return;
         }
@@ -789,11 +789,11 @@
             const running = ['running', 'holding', 'transferring'].reduce((n, s) => n + (jobs[s] || 0), 0);
             const waiting = Object.entries(jobs).filter(([s]) => !['running', 'holding', 'transferring'].includes(s))
                 .reduce((n, [, c]) => n + c, 0);
-            if (!confirm(`Move the remaining work of PanDA task ${att.jedi_task_id} from ${att.site} to ${site}?\n\n`
+            if (!(await swfDialog.confirm(`Move the remaining work of PanDA task ${att.jedi_task_id} from ${att.site} to ${site}?\n\n`
                 + `Its ${waiting} jobs not yet running are stopped and regenerated at ${site}; `
                 + `its ${running} running jobs finish at ${att.site}. The attempt each stopped job `
-                + `costs is given back. Later submissions of this task go to ${site} too.`)) return;
-        } else if (!confirm(`Place "${taskComposedName(t)}" on ${site}? Its submissions and reruns go there.`)) {
+                + `costs is given back. Later submissions of this task go to ${site} too.`))) return;
+        } else if (!(await swfDialog.confirm(`Place "${taskComposedName(t)}" on ${site}? Its submissions and reruns go there.`))) {
             return;
         }
         btn.disabled = true;
@@ -807,7 +807,7 @@
         let body = {};
         try { body = await resp.json(); } catch (_) {}
         if (!resp.ok) {
-            alert(`${moving ? 'Move' : 'Place'} failed: ${body.detail || body.error || resp.status}`);
+            await swfDialog.alert(`${moving ? 'Move' : 'Place'} failed: ${body.detail || body.error || resp.status}`);
             btn.textContent = was;
             btn.disabled = false;
             return;
@@ -1458,7 +1458,7 @@
         const decision = btn.dataset.proposalDecide;
         const name = btn.dataset.taskName;
         const verb = decision === 'approve' ? 'Approve and execute' : 'Deny';
-        if (!confirm(`${verb} the AI proposal on ${name}?`)) return;
+        if (!(await swfDialog.confirm(`${verb} the AI proposal on ${name}?`))) return;
         btn.disabled = true;
         try {
             const r = await fetch('/swf-monitor/ai/api/proposals/decide/', {
@@ -1468,12 +1468,12 @@
             });
             const j = await r.json().catch(() => ({}));
             if (!r.ok) throw new Error(j.detail || 'request failed');
-            if (j.stale.length) alert('The record changed since this was proposed — the proposal was withdrawn without executing.');
-            else if (j.no_proposal.length) alert('No pending proposal found on this task.');
+            if (j.stale.length) await swfDialog.alert('The record changed since this was proposed — the proposal was withdrawn without executing.');
+            else if (j.no_proposal.length) await swfDialog.alert('No pending proposal found on this task.');
             window.location.reload();
         } catch (err) {
             btn.disabled = false;
-            alert('Proposal decision failed: ' + err.message);
+            await swfDialog.alert('Proposal decision failed: ' + err.message);
         }
     });
 
@@ -1540,7 +1540,7 @@
             window.location.reload();
         } catch (err) {
             b.disabled = false;
-            alert('Could not set the priority: ' + err.message);
+            await swfDialog.alert('Could not set the priority: ' + err.message);
         }
     });
 
@@ -1575,7 +1575,7 @@
             } catch (err) {
                 box.innerHTML = '';
                 btn.disabled = false;
-                alert('Could not list the candidates: ' + err.message);
+                await swfDialog.alert('Could not list the candidates: ' + err.message);
             }
             return;
         }
@@ -1590,7 +1590,7 @@
             window.location.reload();
         } catch (err) {
             btn.disabled = false;
-            alert('Could not set the EVGEN input: ' + err.message);
+            await swfDialog.alert('Could not set the EVGEN input: ' + err.message);
         }
     });
 
@@ -1646,12 +1646,17 @@
             const inLifecycle = t.status === 'draft' || t.status === 'ready';
             const readyToSubmit = !readinessProblems.length;
             const buffered = !!(t.queued && t.queued.kind === 'submit');
-            const canSubmit = canOperate && !submitted && !buffered && inLifecycle && readyToSubmit;
-            btnSubmitTask.textContent = buffered ? 'In the ready buffer' : 'Submit to PanDA';
+            // A trial waiting for the timing its measuring trial takes is
+            // submitted by PCS when that is recorded (PCS.md, Trials).
+            const awaiting = t.trial_awaits || '';
+            const canSubmit = canOperate && !submitted && !buffered && !awaiting && inLifecycle && readyToSubmit;
+            btnSubmitTask.textContent = buffered ? 'In the ready buffer'
+                : awaiting ? 'Waiting for its timing' : 'Submit to PanDA';
             btnSubmitTask.style.pointerEvents = '';
             setTaskBtn(btnSubmitTask, canSubmit,
                        !canOperate ? signInFirst
                        : submitted ? 'Already submitted to PanDA.'
+                       : awaiting ? `Waiting for the timing from ${awaiting}, which runs ${t.trial_default_events || 100} events first; this trial is submitted when it is recorded.`
                        : buffered ? 'In the ready buffer: the pressure front submits it. Take it out under Site to change that.'
                        : !inLifecycle ? `A ${t.status} task is not submittable.`
                        : readinessProblems.join(' '));
@@ -1873,9 +1878,9 @@
     // the server build the commands, then show exactly those. The saved id is
     // retained so a later Save updates the same task, not a duplicate.
     document.getElementById('btn-generate').addEventListener('click', async function() {
-        if (!composeDatasetId || !composeConfigId) { alert('Select both a dataset and a config first.'); return; }
+        if (!composeDatasetId || !composeConfigId) { await swfDialog.alert('Select both a dataset and a config first.'); return; }
         const name = document.getElementById('task-name').value.trim();
-        if (!name) { alert('Enter a task name first.'); return; }
+        if (!name) { await swfDialog.alert('Enter a task name first.'); return; }
         const payload = { name, description: document.getElementById('task-description').value,
             dataset: composeDatasetId, prod_config: composeConfigId,
             csv_file: document.getElementById('task-csv').value, created_by: currentUser };
@@ -1884,7 +1889,7 @@
             headers: {'Content-Type': 'application/json', 'X-CSRFToken': csrfToken}, body: JSON.stringify(payload) });
         if (!resp.ok) {
             const err = await resp.json().catch(() => ({}));
-            alert('Could not save the task to generate commands: ' + (Object.values(err).flat().join(', ') || ('HTTP ' + resp.status)));
+            await swfDialog.alert('Could not save the task to generate commands: ' + (Object.values(err).flat().join(', ') || ('HTTP ' + resp.status)));
             return;
         }
         const saved = await resp.json();
@@ -1892,7 +1897,7 @@
         composeTaskName = saved.composed_name;
         const gen = await fetch(taskApiUrl(saved, 'generate-commands/'), {
             method: 'POST', headers: {'Content-Type': 'application/json', 'X-CSRFToken': csrfToken} });
-        if (!gen.ok) { alert('Command generation failed (HTTP ' + gen.status + ').'); return; }
+        if (!gen.ok) { await swfDialog.alert('Command generation failed (HTTP ' + gen.status + ').'); return; }
         const t = await (await fetch(taskApiUrl(saved, ''))).json();
         document.getElementById('condor-preview').textContent = t.condor_command || '';
         document.getElementById('panda-preview').textContent = t.panda_command || '';
@@ -1928,7 +1933,7 @@
             window.location.href = `/swf-monitor/pcs/tasks/${encodeURIComponent(data.composed_name)}/`;
         } else {
             const err = await resp.json();
-            alert('Save failed: ' + Object.values(err).flat().join(', '));
+            await swfDialog.alert('Save failed: ' + Object.values(err).flat().join(', '));
         }
     });
 
@@ -1955,7 +1960,7 @@
     if (btnDeleteTask) btnDeleteTask.addEventListener('click', async () => {
         const t = allTasks.find(x => x.id === selectedItemId);
         if (!t) return;
-        if (!confirm(`Delete prod task "${t.name}"? This cannot be undone.`)) return;
+        if (!(await swfDialog.confirm(`Delete prod task "${t.name}"? This cannot be undone.`, {ok: 'Delete', danger: true}))) return;
         const resp = await fetch(taskApiUrl(t, ''),
             {method: 'DELETE', headers: {'X-CSRFToken': csrfToken}});
         if (resp.ok || resp.status === 204) {
@@ -1963,13 +1968,13 @@
         } else {
             let msg = `Delete failed (HTTP ${resp.status})`;
             try { const d = await resp.json(); msg = d.detail || msg; } catch(e) {}
-            alert(msg);
+            await swfDialog.alert(msg);
         }
     });
     if (btnLockTask) btnLockTask.addEventListener('click', async () => {
         const t = allTasks.find(x => x.id === selectedItemId);
         if (!t) return;
-        if (!confirm(`Lock "${t.name}"? It becomes ready for submission and can no longer be edited. This cannot be undone.`)) return;
+        if (!(await swfDialog.confirm(`Lock "${t.name}"? It becomes ready for submission and can no longer be edited. This cannot be undone.`))) return;
         const resp = await fetch(taskApiUrl(t, 'lock/'),
             {method: 'POST', headers: {'Content-Type': 'application/json', 'X-CSRFToken': csrfToken}});
         if (resp.ok) {
@@ -1981,27 +1986,58 @@
         } else {
             let msg = `Lock failed (HTTP ${resp.status})`;
             try { const d = await resp.json(); msg = d.detail || msg; } catch(e) {}
-            alert(msg);
+            await swfDialog.alert(msg);
         }
     });
     if (btnTrialTask) btnTrialTask.addEventListener('click', async () => {
         const t = allTasks.find(x => x.id === selectedItemId);
         if (!t) return;
         const under = t.trial_config ? ` under ${t.trial_config}` : '';
-        // The site is shown filled and editable here rather than defaulted out
-        // of sight: a trial qualifies a path, and the destination is half of
-        // what it qualifies.
-        const site = prompt(
-            `Trial "${taskComposedName(t)}"${under}.\n\n`
-            + `A trial is a small, real run of this configuration through the `
-            + `production path: 100 events of the real input, outputs under `
-            + `TEST/trial with a two-week lifetime, counting toward no physics. `
-            + `It is composed as its own task; nothing is submitted yet.\n\n`
-            + `Site to qualify — the trial establishes this configuration `
-            + `against this destination, so change it if that is not the one `
-            + `you mean to prove (the queue selected under Site):`,
-            siteChoice() || t.trial_site || '');
-        if (site === null) return;
+        // The event count and the site are set here (Torre Wenaus,
+        // 2026-12-08: "specifying site is optional. yes, ev count should be
+        // settable."). A blank site leaves the trial unplaced: submission
+        // places it on the recommended production queue.
+        // A trial larger than one job runs as a task of jobs at the per-job
+        // count (Torre Wenaus, 2026-12-08: "for a large evcount, i think it
+        // should partition jobs suitably, run as a task." "offer a per-job ev
+        // count on the ui. if not specified, you estimate and set it.").
+        // Blank, the estimate is taken; with no timing measured yet, a larger
+        // trial runs the default count first to measure it.
+        const es = !!((t.overrides || {}).event_service);
+        const est = t.trial_estimate || {};
+        const firstRun = t.trial_default_events || 100;
+        const perJobHelp = est.events_per_job
+            ? `Blank: ${Number(est.events_per_job).toLocaleString()}, from ${est.basis}.`
+            : `No timing is measured for this configuration yet. Blank: a larger trial `
+              + `runs ${firstRun} events first to measure it, then the rest in jobs of about two hours.`;
+        const fields = [
+            {name: 'events', label: 'Events', type: 'number', min: 1,
+             value: '100', required: true},
+        ];
+        if (!es) fields.push(
+            {name: 'events_per_job', label: 'Events per job (optional)', type: 'number', min: 1,
+             value: '', placeholder: est.events_per_job ? `${est.events_per_job} (estimated)` : 'estimated',
+             help: perJobHelp});
+        fields.push(
+            {name: 'site', label: 'Site (optional)',
+             value: siteChoice() || '',
+             placeholder: 'the recommended production queue at submission'});
+        const chosen = await swfDialog.form({
+            title: `Trial ${taskComposedName(t)}`,
+            message: `A real run of this configuration${under} through the `
+                + `production path, outputs under TEST/trial with a two-week `
+                + `lifetime, counting toward no physics. `
+                + (es ? `An Event Service trial runs as one Event Service job. `
+                      : `More events than one job holds run as a task of jobs. `)
+                + `It is composed as its own task; nothing is submitted yet.`,
+            fields,
+            validate: v => !/^[1-9][0-9]*$/.test(v.events)
+                ? 'Events must be a whole number above zero.'
+                : (v.events_per_job && !/^[1-9][0-9]*$/.test(v.events_per_job))
+                ? 'Events per job must be a whole number above zero, or blank.' : '',
+            ok: 'Compose trial',
+        });
+        if (!chosen) return;
         btnTrialTask.disabled = true;
         const was = btnTrialTask.textContent;
         btnTrialTask.textContent = 'Composing…';
@@ -2009,7 +2045,10 @@
             const resp = await fetch(taskApiUrl(t, 'trial/'),
                 {method: 'POST', headers: {'Content-Type': 'application/json',
                                            'X-CSRFToken': csrfToken},
-                 body: JSON.stringify({site: site.trim()})});
+                 body: JSON.stringify({site: chosen.site,
+                                       events: parseInt(chosen.events, 10),
+                                       events_per_job: chosen.events_per_job
+                                           ? parseInt(chosen.events_per_job, 10) : null})});
             if (resp.ok) {
                 const d = await resp.json();
                 window.location = d.url;      // land on the trial, selected
@@ -2017,7 +2056,7 @@
             }
             let msg = `Trial failed (HTTP ${resp.status})`;
             try { const d = await resp.json(); msg = d.detail || msg; } catch(e) {}
-            alert(msg);
+            await swfDialog.alert(msg, {title: 'Trial not composed'});
         } finally {
             btnTrialTask.textContent = was;
             btnTrialTask.disabled = false;
@@ -2115,9 +2154,9 @@
         const taskName = taskComposedName(t);
         const types = 'content_validated,content_accepted,content_accept_failed';
         const es = contentES = new EventSource(`{{ request.META.SCRIPT_NAME }}/api/messages/stream/?msg_types=${types}`);
-        const settle = (failed, d) => {
+        const settle = async (failed, d) => {
             closeContentStream();
-            if (failed) alert(`Acceptance ${d.refused ? 'refused' : 'failed'}: ${d.reason || 'unknown'}`);
+            if (failed) await swfDialog.alert(`Acceptance ${d.refused ? 'refused' : 'failed'}: ${d.reason || 'unknown'}`);
             refreshContent(t.id);
         };
         const onEvent = failed => ev => {
@@ -2144,7 +2183,7 @@
         let suffix = 'check-content/', body = {};
         if (accepting) {
             const dataset = btn.dataset.dataset;
-            if (!confirm(`Accept the content of ${dataset}? Files that do not belong are detached from the dataset (never deleted), the delivered output of each work unit is affirmed, and the sample's delivered event count becomes the sum of recorded counts.`)) return;
+            if (!(await swfDialog.confirm(`Accept the content of ${dataset}? Files that do not belong are detached from the dataset (never deleted), the delivered output of each work unit is affirmed, and the sample's delivered event count becomes the sum of recorded counts.`))) return;
             suffix = 'accept-content/';
             body = {dataset};
         }
@@ -2161,7 +2200,7 @@
         if (!resp.ok) {
             btn.disabled = false;
             btn.textContent = held;
-            alert(`${accepting ? 'Acceptance' : 'Check'} refused: ${(data && data.detail) || resp.status}`);
+            await swfDialog.alert(`${accepting ? 'Acceptance' : 'Check'} refused: ${(data && data.detail) || resp.status}`);
             return;
         }
         subscribeContentOutcomes(t, before);
@@ -2172,7 +2211,7 @@
         if (!btn || btn.disabled) return;
         const t = allTasks.find(x => x.id === selectedItemId);
         if (!t) return;
-        if (!confirm(`Move ${t.name} into PCS? Its latest PanDA task becomes the recorded submission and the edition's Standard Production configuration is bound. Nothing is submitted.`)) return;
+        if (!(await swfDialog.confirm(`Move ${t.name} into PCS? Its latest PanDA task becomes the recorded submission and the edition's Standard Production configuration is bound. Nothing is submitted.`))) return;
         btn.disabled = true;
         btn.textContent = 'Moving...';
         const resp = await fetch(taskApiUrl(t, 'adopt/'), {
@@ -2184,7 +2223,7 @@
         if (!resp.ok) {
             btn.disabled = false;
             btn.textContent = 'Move this task to PCS';
-            alert(`Move refused: ${(data && data.detail) || resp.status}`);
+            await swfDialog.alert(`Move refused: ${(data && data.detail) || resp.status}`);
             return;
         }
         const updated = updateTaskFromApiData(t.id, data);
@@ -2234,7 +2273,7 @@
             btn.disabled = false;
             btn.textContent = held;
             if (!preview || preview.refusal || preview.detail) {
-                alert(`Residual rerun refused: ${preview && (preview.refusal || preview.detail) || 'no preview'}`);
+                await swfDialog.alert(`Residual rerun refused: ${preview && (preview.refusal || preview.detail) || 'no preview'}`);
                 return;
             }
             const mf = preview.manifest || {};
@@ -2259,11 +2298,11 @@
             const bi = preview.bad_input || {};
             if (wrap.querySelector('[data-residual-exclude]')?.checked) {
                 if (bi.unavailable || !bi.token) {
-                    alert(bi.unavailable || 'Row-exclusion preview is unavailable.');
+                    await swfDialog.alert(bi.unavailable || 'Row-exclusion preview is unavailable.');
                     return;
                 }
                 if (!bi.rows) {
-                    alert('No suspected simulation-failure rows are present in this residual.');
+                    await swfDialog.alert('No suspected simulation-failure rows are present in this residual.');
                     return;
                 }
                 body.exclude_bad_input = true;
@@ -2291,7 +2330,7 @@
                     + (bufSite || 'a production queue') + ' is healthy and has room.';
             }
         }
-        if (!confirm(confirmText)) return;
+        if (!(await swfDialog.confirm(confirmText))) return;
 
         const oldText = btn.textContent;
         btn.disabled = true;
@@ -2306,7 +2345,7 @@
         if (op === 'rerun_entire_task' && resp.status === 409) {
             const refusal = await resp.clone().json().catch(() => null);
             if (refusal && refusal.produced && refusal.produced.length) {
-                if (!confirm(`${refusal.detail}\n\nRerun the entire task anyway?`)) {
+                if (!(await swfDialog.confirm(`${refusal.detail}\n\nRerun the entire task anyway?`))) {
                     btn.disabled = false;
                     btn.textContent = oldText;
                     return;
@@ -2340,7 +2379,7 @@
         } else {
             let msg = `PanDA operation failed (HTTP ${resp.status})`;
             try { const d = await resp.json(); msg = d.detail || msg; } catch(e2) {}
-            alert(msg);
+            await swfDialog.alert(msg);
             btn.disabled = false;
             btn.textContent = oldText;
         }
@@ -2396,10 +2435,10 @@
         const submitBody = withSite({});
         if (submitNow()) submitBody.now = true;
         const bufSite = submitBody.site || (siteOptions && siteOptions.data && siteOptions.data.site) || '';
-        if (!confirm(submitBody.now
+        if (!(await swfDialog.confirm(submitBody.now
                      ? `Submit "${t.name}" to PanDA${submitBody.site ? ` at ${submitBody.site}` : ''} now, skipping the ready buffer?`
                      : `Submit "${t.name}"? It goes into the ready buffer, and the pressure front submits it to PanDA when `
-                       + (bufSite || 'a production queue') + ' is healthy and has room.')) return;
+                       + (bufSite || 'a production queue') + ' is healthy and has room.'))) return;
         btnSubmitTask.disabled = true;
         btnSubmitTask.textContent = 'Submitting…';
         const resp = await fetch(taskApiUrl(t, 'submit/'),
@@ -2415,6 +2454,20 @@
         } else if (resp.ok) {
             const updated = await resp.json().catch(() => null);
             updateTaskFromApiData(t.id, updated);
+            if (updated && updated.measuring) {
+                // No timing yet: a measuring trial went instead, and this
+                // one is submitted when its timing is recorded.
+                t.trial_awaits = updated.measuring;
+                btnSubmitTask.textContent = 'Waiting for its timing';
+                await swfDialog.alert(
+                    `This configuration has no timing measured yet, so ${updated.measuring} `
+                    + `runs ${t.trial_default_events || 100} events first to measure it. `
+                    + `${t.name} is then submitted by itself, in jobs of about two hours.`,
+                    {title: 'Measuring first'});
+                renderList();
+                if (selectedItemId === t.id) showTaskDetail(t.id);
+                return;
+            }
             refreshTaskFromApi(t.id).then(fresh => {
                 if (fresh && selectedItemId === t.id) showTaskDetail(t.id);
                 if (fresh) renderList();
@@ -2427,7 +2480,7 @@
         } else {
             let msg = `Submit failed (HTTP ${resp.status})`;
             try { const d = await resp.json(); msg = d.detail || msg; } catch(e) {}
-            alert(msg);
+            await swfDialog.alert(msg);
             btnSubmitTask.disabled = false;
             btnSubmitTask.textContent = 'Submit to PanDA';
         }
@@ -2478,17 +2531,17 @@
             let d = {}; try { d = JSON.parse(ev.data); } catch(_) {}
             if (d.task_name) applySubmitted(d.task_name, d.jedi_task_id);
         });
-        es.addEventListener('prodtask_submit_failed', ev => {
+        es.addEventListener('prodtask_submit_failed', async ev => {
             let d = {}; try { d = JSON.parse(ev.data); } catch(_) {}
             if (d.task_name && d.task_name === pendingSubmitName) {
                 if (submitPollTimer) clearTimeout(submitPollTimer);
                 pendingSubmitName = null;
                 closeSubmitOutcomeStream();
                 resetSubmitButton();
-                alert('Submission failed: ' + (d.reason || 'unknown error'));
+                await swfDialog.alert('Submission failed: ' + (d.reason || 'unknown error'));
             }
         });
-        es.addEventListener('prodtask_submit_unrecorded', ev => {
+        es.addEventListener('prodtask_submit_unrecorded', async ev => {
             let d = {}; try { d = JSON.parse(ev.data); } catch(_) {}
             if (d.task_name && d.task_name === pendingSubmitName) {
                 if (submitPollTimer) clearTimeout(submitPollTimer);
@@ -2498,7 +2551,7 @@
                     btnSubmitTask.disabled = true;
                     btnSubmitTask.textContent = `Submitted (PanDA task ${d.jedi_task_id}) — recording failed`;
                 }
-                alert(`Submitted to PanDA as task ${d.jedi_task_id}, but recording it on the task `
+                await swfDialog.alert(`Submitted to PanDA as task ${d.jedi_task_id}, but recording it on the task `
                     + `failed (${d.reason || 'unknown'}). Do NOT re-submit — this PanDA task ID needs re-recording.`);
             }
         });
@@ -2518,14 +2571,14 @@
     function subscribePandaOperationOutcomes() {
         closePandaOperationStream();
         const es = pandaOperationES = new EventSource(`{{ request.META.SCRIPT_NAME }}/api/messages/stream/?msg_types=panda_task_operation_done`);
-        pandaOperationTimeout = setTimeout(() => {
+        pandaOperationTimeout = setTimeout(async () => {
             if (pendingPandaOperation) {
                 pendingPandaOperation = null;
-                alert('PanDA operation queued, but no completion event arrived before timeout.');
+                await swfDialog.alert('PanDA operation queued, but no completion event arrived before timeout.');
             }
             closePandaOperationStream();
         }, 150000);
-        es.addEventListener('panda_task_operation_done', ev => {
+        es.addEventListener('panda_task_operation_done', async ev => {
             let d = {}; try { d = JSON.parse(ev.data); } catch(_) {}
             if (!pendingPandaOperation) return;
             if (d.task_name !== pendingPandaOperation.taskName) return;
@@ -2533,7 +2586,7 @@
             pendingPandaOperation = null;
             closePandaOperationStream();
             const ok = !!d.ok;
-            alert(ok ? 'PanDA operation completed.' : ('PanDA operation failed: ' + (d.error || 'unknown error')));
+            await swfDialog.alert(ok ? 'PanDA operation completed.' : ('PanDA operation failed: ' + (d.error || 'unknown error')));
             const t = allTasks.find(x => x.id === selectedItemId);
             if (t) refreshTaskFromApi(t.id).then(() => showTaskDetail(t.id)).catch(() => {});
         });

@@ -37,7 +37,7 @@ import django  # noqa: E402
 django.setup()
 
 from pcs.models import Dataset, PhysicsTag  # noqa: E402
-from pcs.physics_match import derive_physics, taskname_remainder_path  # noqa: E402
+from pcs.physics_match import K_TAG_PROCESSES, derive_physics, taskname_remainder_path  # noqa: E402
 from pcs.services import _physics_key  # noqa: E402
 
 
@@ -63,7 +63,7 @@ def derived_for(dataset):
     beam_match = re.search(r'\.(\d+x\d+)(\.|$)', remainder)
     beam = beam_match.group(1) if beam_match else ''
     derived = derive_physics(taskname_remainder_path(remainder), beam=beam)
-    if derived is None or derived.get('process') in ('BEAMGAS', 'SYNRAD'):
+    if derived is None or derived.get('process') in K_TAG_PROCESSES:
         return None
     return derived
 

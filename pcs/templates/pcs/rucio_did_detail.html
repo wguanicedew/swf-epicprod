@@ -188,7 +188,7 @@
         btn.style.display = 'none';
       } catch (e) {
         btn.disabled = false; status.textContent = '';
-        alert('Could not load file list: ' + e.message);
+        await swfDialog.alert('Could not load file list: ' + e.message);
       }
     });
     filter.addEventListener('input', function () {

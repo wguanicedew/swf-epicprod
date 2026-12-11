@@ -102,5 +102,6 @@ it was experiment."). The TypeSafe account ran out of credits on
 2026-11-13, and every call since has been refused with HTTP 402. The
 nightly `jev_config_neighbors` cron entry is commented out in the
 operating account's crontab. The configuration cards show the neighbours
-computed on 2026-11-12. The find page's plain-language search fails until
-the account has credits again.
+computed on 2026-11-12. The account has credits again since 2026-12-06,
+and the find page's plain-language search answers again; the nightly
+neighbours stay suspended.

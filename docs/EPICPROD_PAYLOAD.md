@@ -36,9 +36,9 @@ The stages of run.sh, as cloned:
 |---|---|---|
 | Environment | sources `environment*.sh` from the working directory by glob; prints host, site, disk, condor ads | the sandbox env file |
 | Software | sources the detector setup for `DETECTOR_VERSION`; sets `RUCIO_CONFIG` to its own `rucio.cfg`, account `eicprod` | the container |
-| Landing | `landing_check.py`: a TLS handshake with the Rucio server named in `rucio.cfg` and a TCP connect to the input door, each with a short timeout and one retry, the node guard's published exclusion fetched once (this node listed by a live document in force), and the write door when the job's outputs have no other way home (`xrdfs stat`, then the date on the certificate the door serves); a definite negative exits 80 in seconds with the reason in the stage log and the report, an expired write-door certificate exits 86, doubt proceeds | `RUCIO_CONFIG`, `XRDRURL`, `NODE_EXCLUSION_URL`, `LANDING_WRITE_DOOR` |
+| Landing | `landing_check.py`: a TLS handshake with the Rucio server named in `rucio.cfg` and a TCP connect to the input door, each with a short timeout and one retry, the node guard's published exclusion fetched once (this node listed by a live document in force), and the write door when the job's outputs have no other way home (`xrdfs stat`, then the date on the certificate the door serves), and a storage token from the PanDA server at the door the outputs go to (item 30); a definite negative exits 80 in seconds with the reason in the stage log and the report, an expired write-door certificate exits 86, a token the server refuses twice exits 90, doubt proceeds | `RUCIO_CONFIG`, `XRDRURL`, `NODE_EXCLUSION_URL`, `LANDING_WRITE_DOOR`, `LANDING_TOKEN_DOOR`, `LANDING_TOKEN_PATH` |
 | Geometry | resolves the detector compact file for the beams, `<config>_<e>x<p>.xml`, or for the stand-in beams `DETECTOR_BEAMS` names when the image has no geometry for the physics beams; a missing file exits 83 in seconds, before any generation or simulation | the container, `EBEAM`, `PBEAM`, `DETECTOR_BEAMS` |
-| Input | stats a `hepmc3.tree.root` input at the JLab door (`xrdfs stat`, twice; the door's "no such file" exits 85 in seconds, any other answer proceeds) and streams it; copies other inputs (a hand-written steering file) with `xrdcp` into the job scratch and hands npsim the copy (0.25.34; from 0.25.8, 2026-10-25, to 0.25.33 npsim was given the row's relative path and found no file) | `XRDRURL`, `XRDRBASE` |
+| Input | stats a `hepmc3.tree.root` input at the JLab door (`xrdfs stat`, twice; the door's "no such file" exits 85 in seconds, any other answer proceeds) and streams it, or, unless `EPICPROD_SWITCH_INPUT_COPY=0`, copies the job's own events to its disk first (item 29); copies other inputs (a hand-written steering file) with `xrdcp` into the job scratch and hands npsim the copy (0.25.34; from 0.25.8, 2026-10-25, to 0.25.33 npsim was given the row's relative path and found no file) | `XRDRURL`, `XRDRBASE` |
 | Background | merges signal and background with the merger `BG_MERGER` selects (`SignalBackgroundMerger` by default, TimeFrameBuilder on request) from `BG_FILES`, rate-scaled skips and a seed mixed from the input name, then checks the merged file holds the frames asked for (see Background merging) | the container, staged `BG_FILES` |
 | Simulation | `npsim` under `prmon`, seeded per chunk | the container |
 | Reconstruction | `eicrecon` under `prmon` | the container |
@@ -326,6 +326,10 @@ path adds one rather than exiting 1.
 | 87 | The background merge exited without error but the merged file does not hold the frames the job asked for, or cannot be read, so simulation was not started. The stage reason gives the count found. |
 | 85 | The input is not at the door: `xrdfs stat` of the streamed `hepmc3.tree.root` input was answered "no such file or directory" twice, ten seconds apart, so no work was started. The door's answer is in the stage log and the report; PanDA's retry runs the job again. A stat that gets no answer (a timeout, an unreachable door) proceeds. |
 | 88 | The door refused the streamed input when npsim opened it, after the input stage had found it there, and npsim died on the failed open (ROOT's `TNetXNGFile::Open` server error in the simulation log, then a signal). The door's line is in the report's note; PanDA's retry runs the job again. On since payload 0.24.17; `EPICPROD_SWITCH_INPUT_REFUSAL=0` turns it off, and such a job then exits with the signal's status (139) and lands in the crash catalog, as before (SEGFAULT_DIAGNOSIS.md, findings f-13, f-16, f-17). |
+
+| 89 | The job's own input events could not be copied from the door to its disk in three attempts (item 29), so no work was started. The last failure is in the report's note and the input log; PanDA's retry runs the job again. |
+| 90 | The PanDA server refused the storage token the job's outputs will need, twice, 10 s apart, at the landing (item 30), so no work was started. The server mints the token through CILogon, so the refusal is the same for every worker. |
+| 91 | The output was produced, its registration failed, and the PanDA server refused the stash's storage token as well (item 30): CILogon's refusal at upload. Exit 78 before payload 0.25.47, and with `EPICPROD_SWITCH_LANDING_TOKEN=0`. |
 
 Codes 65, 78 and 79 also appear in the run script's stage log and in
 the payload report, so a job that dies before its report is sent is
@@ -694,7 +698,8 @@ In order, each a committed step on the clone:
     The volatile area is exported read-only, without a credential, by
     JLab's OSDF origin: `XRDRURL` defaults to
     `root://dtn2304.jlab.org:8443/` and `XRDRBASE` to
-    `/jlab-osdf-ro/eic/EPIC/volatile` (the old `/volatile/eic/EPIC`).
+    `/jlab-osdf-ro/eic/EPIC/volatile` (the old `/volatile/eic/EPIC`;
+    `/cache` from payload 0.25.40, item 27).
     The same file answers with the same identity at both doors. PCS's
     own reads of the area (`pcs/services.py`, `XROOTD_EPIC_*`) and the
     crash reproduction's input moved with it. Output registration is
@@ -822,6 +827,80 @@ In order, each a committed step on the clone:
     the batch system gave it (The payload report, Cleaning up after each
     job). On by default from payload 0.25.3, after the same canaries;
     `0` turns it off.
+27. **EVGEN input reads from `/cache`** (2026-11-23, payload 0.25.40).
+    EIC-XRD serves the EVGEN area as `/cache/eic/EPIC` (its protocol
+    prefix and `oidc_base_path`); `/volatile` was its former prefix.
+    `XRDRBASE` defaults to `/jlab-osdf-ro/eic/EPIC/cache` on the same
+    OSDF door, where `.../EPIC/volatile` still lists the same files;
+    manifest rows stay relative to `EVGEN/`, so tasks and manifests are
+    unchanged. `evgen_es.JLAB_READ`, the Event Service input stage's
+    read path, moves with it (`tests/test_evgen_read_base.py` holds the
+    two together).
+28. **The range check takes repeated generator entries once** (2026-11-29,
+    payload 0.25.41). An Event Service unit over external EVGEN extracts
+    its events into a range file and compares each event's hash, run
+    information included, with the source's (`es/evgen_ranges.py`;
+    NODE_EVENT_DISPATCHER.md, Resident simulation with external EVGEN
+    input). HepMC3's ROOT tree reader adds the source's generator entries
+    to the run information again with every event it reads, so for a
+    source whose run information names a generator the range file never
+    matched, and every unit failed with "EVGEN range serialization changed
+    event content": all of Perlmutter task 42226's units (p4265,
+    pythia6-eic), 186 jobs with no event done. The hash now takes each
+    distinct generator entry once.
+29. **The job's own events copied before any work** (2026-12-01,
+    payload 0.25.42 behind `EPICPROD_SWITCH_INPUT_COPY=1`; on by default
+    since 0.25.43, the same day, after canary 42284, and
+    `EPICPROD_SWITCH_INPUT_COPY=0` streams; Torre Wenaus: "copy only the
+    job's events."). A streamed input can fail at a TLS
+    handshake minutes into the job, and npsim then dies on the tree it
+    could not read: finding f-20, 2,309 crashes in 16 tasks from
+    2026-10-24, nearly all on SU-ITS hosts on BNL_OSG_PanDA_1. With the
+    switch the input stage reads the row's events, its skip and its
+    count, from the door into a HepMC3 file on the job's disk through the
+    Event Service's extraction (`es/evgen_ranges.py`), which compares
+    each copied event's content with the source's; the merger and npsim
+    read the copy from its first event, and the background skips, seed
+    and output names are unchanged. A row of 100 events of 42182's
+    BeAGLE eAg sample is 2.5 MB, copied and checked in 13 s; the whole 500,000-event
+    source file is 2.9 GB. An attempt has `INPUT_COPY_TIMEOUT_S` (300 s)
+    and the input log (`<task>.input.log`) records each; three failed
+    attempts, 20 s and 40 s apart, exit 89 with nothing started. A
+    frequency-driven signal (`SIGNAL_FREQ` above 0 with background)
+    draws an open number of events, and an image that cannot run the
+    extraction (its exit 3, or a shell's 126 or 127) says nothing about
+    the input: both stream,
+    as before, and the input stage's line says so.
+30. **The storage token at the landing** (2026-12-04, payload 0.25.47,
+    on by default; `EPICPROD_SWITCH_LANDING_TOKEN=0` turns it off). The PanDA server and the
+    JLab Rucio server mint storage tokens through CILogon. On 2026-12-04
+    CILogon refused them from 09:30 to 10:20 ET and from 14:20 to 14:58
+    ET, and 9,257 jobs ran their payloads and then failed at upload,
+    about 1,240 core-hours; 8,812 of them had started after the refusals
+    began. Job 6987307 carries the chain: the upload client's "Failed to
+    obtain token: received None for audience='xgate.hec.lancs.ac.uk'",
+    then the stash's "PanDA refused a storage token: 'token' not found
+    for storage". The landing check now asks the PanDA server for a
+    storage token at the stash's door (`LANDING_TOKEN_DOOR`), under the
+    task's RECO directory (`LANDING_TOKEN_PATH`, `LANDING_TOKEN_BASE`;
+    set by run.sh), at a path the task's jobs share for five minutes,
+    `<directory>/.landing-token/<interval>.<attempt>`. The server caches
+    a storage token per path for an hour and keeps a file and a lock per
+    path in its `/tmp/proxies` (84,933 of them on 2026-12-04, since
+    2026-11-25): a path per job would ask CILogon at every job start and
+    add two files there, and one path for good would hide an outage for
+    the hour. Issued, the landing proceeds. Refused, meaning the server
+    answered and gave none, it asks once more 10 s later, at a path of
+    its own, so the second answer is CILogon's and not the server's
+    memory of the first, and a second refusal exits 90 with nothing
+    started. A refusal is found within five minutes of its start. A request with no
+    answer, or a job with no PanDA identity to ask with, proceeds. An
+    Event Service unit asks nothing: its harness's close does the upload.
+    A job whose output was produced, whose registration failed and whose
+    stash's token the server refused as well exits 91 instead of 78
+    (`tokens.py` exits 5 on the server's refusal and `stash_token_auth`
+    records it), so a refusal that began after the landing is still
+    counted as CILogon's.
 
 ## Event Service input offset
 
@@ -832,7 +911,11 @@ gives run.sh its `EPICPROD_SKIP_EVENTS` and the resident simulation its
 `--skipNEvents`). The harness hands the switch to its slots, whose
 containers start clean. A recovery task reads the segment of a file that an earlier
 task left unread (NERSC_PERLMUTTER.md, EVGEN input in production). Its
-ranges, unit names, seeds and record stay in PanDA's terms, numbered from 1.
+ranges, unit names and record stay in PanDA's terms, numbered from 1. Since
+0.25.46 its seed follows the position: a unit draws the seed of the chunk that
+holds its first event in the file (`resident_unit.seed_chunk`), the seed a task
+reading the file from its start gave the same events, so a unit reproduces
+that task's simulation of them.
 A value other than a nonnegative integer fails the unit.
 
 npsim writes each EVGEN event's own number in the source to `EventHeader`.
@@ -869,6 +952,27 @@ its untaken ranges back to the server, instead of the pilot killing it
 (job 6071469). Without a pilot home or a limit to read the guard is off. Its
 state rides in the record, the call-home status and the summary as
 `workdir`.
+
+The close budget (payload 0.25.45; `EPICPROD_SWITCH_ES_CLOSE_BUDGET=0` turns
+it off) keeps every close inside the job's deadline. The pilot stops the
+job there, and a close that registers after it leaves its file in the catalog
+with its units unreported: PanDA returns their ranges, and a later job
+simulates and registers the events again. Closes near a job's end run at the
+cadence's concurrency and slow each other: Perlmutter job 6869758's last two
+started 502 s and 290 s before its deadline and took 851 s and 631 s against a
+600 s margin (task 42271, 1 December, 28,600 events registered twice by three
+such jobs). With the switch a close needs the slowest close of the job that
+stood, a quarter more and a minute; before any has stood, the margin. No close
+starts with less than that left before the deadline: the units awaiting one
+are given up, their ranges back to the server unreported, as under a notice,
+and the record counts them under `close_budget`. The drain's margin is at least
+the same budget, so the units cut to end at it can still be closed. Replayed
+on job 6869758's record, the rule starts neither of its two late closes. In
+Perlmutter canary 42327 (job 6896290, a 1,800 s deadline) the budget was
+358 s: no close started after 1,442 s, the 237 units then awaiting one
+(67,320 events) went back unreported, all eleven closes stood, the last
+257 s before the deadline, and the job's credit equalled its registered
+events, 444,690.
 Close input paths travel in a manifest rather than one shell argument.
 The shipped ES record includes the active close's stage and merged bytes,
 so a stalled merge can be distinguished from validation or registration.
@@ -887,6 +991,46 @@ of about 50 resident units each in 32 s and 36 s. Normal 26.07.3 PODIO readback
 of its three registered closes found all 24,919 expected event IDs exactly
 once, 24,919 distinct neutron truth records within 3 to 50 degrees, and all
 387 collections. Google's feeder tasks use the fast merge from then on.
+
+## Event Service ranges that fail every time
+
+A failed range goes back to the server, which gives it to a later job. A
+range whose events fail every time is therefore taken by job after job, and
+each job's end costs its input file an attempt until the file fails: in task
+42271 an npsim crash on events 865011 to 865020 and an EICrecon hang on events
+972601 to 972610 failed two of the task's 20 files (2 December).
+
+`EPICPROD_SWITCH_ES_FATAL_RANGES=1` (payload 0.25.46; off by default) runs the
+ranges of a failed unit once more, each alone and in fresh processes: run.sh's
+own npsim and eicrecon, never the slot's residents or the job's reconstruction
+pool (`es_slot.run_unit`, a unit spec's `fresh`), seeded per event as a
+production job is. A second run is given ahead of any new unit, to another slot
+where one is free, with the time the resident path gives one unit: 3,600 s, a
+simulation's start and request (600 s, 1,800 s) and a reconstruction's (600 s
+each). Past it, its processes are killed and it has failed in the stage it was
+in. A range whose second run fails in the same stage as its unit's first,
+simulation or reconstruction, while other units of the job have finished since,
+is reported fatal: the batch pilot sends it with status `fatal` (the payload's
+`EPICPROD_ES_FAILED_V1` message carries `"fatal": true`), and the server, with
+the panda-server patch `fine-grained-fatal-ranges` (distcomp-services), never
+dispatches it again and no longer counts it among the file's remaining events.
+Its events are lost to the task; the unit's other ranges are delivered. A
+second failure in another stage, or with no unit finished since the first, is
+reported failed, as is a second run that cannot start before the deadline
+margin. Each such unit's record carries `failed_stage`, `first_failure`,
+`repeated_failure` and `fatal`, and the job's record counts the second runs
+under `second_runs` (given, passed, failed again, fatal, not run). The crash
+catalog files a repeated failure as an Event Service unit crash of its stage,
+with the range's input file and events (SEGFAULT_KINDS.md, Event Service
+units).
+
+Production tasks set the switch through the setup key `fatal_ranges`
+(`production_es`), on from 4 December 2026 in the gun and EVGEN shapes of
+`NERSC_Perlmutter_epic_es` and `BNL_ePIC_GOOGLE_es`, and so in Perlmutter's
+daily canary. Both queues' batch pilots (from archive `21aa04c1`) send `fatal`; a
+pilot without it reports such a range failed. Canary task 42354, the daily
+shape with the switch on, ended with no unit failed and all 80,000 events
+registered and credited.
 
 ## Resident particle-gun simulation
 
@@ -1015,6 +1159,16 @@ removes both:
   also holds new units while the node has under 40 GB of memory available.
   Each resident unit records its steps after the reconstruction's reply
   (`post_reco`: pool bookkeeping, checks, handoff, scratch removal).
+- A unit that runs `run.sh` (a slot's first unit, and a failed unit's second
+  run) writes its stages to the slot's log as it ends, each as its start and
+  end in seconds from the unit's start (payload 0.25.48,
+  `es_slot.stage_trail`); the time before the first stage is run.sh's
+  environment and software setup. The slot's log stays on the shared tree,
+  while under `EPICPROD_SWITCH_ES_LOCAL_WORK` the unit's own stage log is in
+  the node's `/tmp` and goes with the node. Perlmutter canary 42357's first
+  units ran a median 774 s against canary 42354's 463 s on the same
+  simulation CPU time, and no stage time remained to show where the
+  difference arose.
 
 On Google, with the batch channel and the fast merge, the median turnaround is
 0.7 s and fourteen slots keep 93% of the job's core-time in units, 82% in saved
@@ -1171,7 +1325,7 @@ The epicprod path is not yet the production submission path, so the
 cut-over carries no compatibility constraint with running production.
 Validation is the canary payload run: a one- or two-job task per
 configuration through the sandbox payload, outputs compared with a
-reference run, before that payload serves a campaign. The 26.09 tasks
+reference run, before that payload serves a campaign. The 26.12 tasks
 submitted through epicprod use the epicprod payload from the first
 task. The production team's planned run-script changes for September
 land in this tree; the condor submission path keeps its own copy.

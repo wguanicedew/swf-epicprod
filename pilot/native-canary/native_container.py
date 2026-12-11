@@ -265,11 +265,19 @@ def wrapper(executable, **kwargs):
     for key in ('PILOT_SOURCE_DIR', 'PILOT_WORK_DIR'):
         if os.environ.get(key):
             roots.add(os.path.abspath(os.environ[key]))
+    # A credential may be a link to the allocation's shipped copy (JLab: the
+    # pilot's x509up_u1000 links to the batch job's sandbox, which nothing
+    # else binds), so the directory it resolves to is bound as well. One
+    # under /var/lib would be hidden by the launch's own tmpfs there and is
+    # left out; the launcher gives such sandboxes aliases outside it.
     for key in ('PANDA_AUTH_TOKEN', 'OIDC_AUTH_TOKEN', 'OIDC_REFRESHED_AUTH_TOKEN',
-                'X509_USER_PROXY'):
+                'X509_USER_PROXY', 'PILOT_X509_USER_PROXY'):
         value = os.environ.get(key, '')
         if value and os.path.isabs(value):
             roots.add(os.path.dirname(value))
+            resolved = os.path.dirname(os.path.realpath(value))
+            if os.path.isdir(resolved) and not resolved.startswith('/var/lib/'):
+                roots.add(resolved)
     args = [launcher, 'exec', '--no-home', '--bind', '/cvmfs:/cvmfs']
     for root in sorted(roots):
         args += ['--bind', root + ':' + root]

@@ -437,6 +437,7 @@
         </div>
     </div>
     {% endif %}
+    {% if may_set_priority %}
     <div class="card mb-2">
         <div class="card-body py-2">
             <div class="d-flex align-items-center flex-wrap gap-2">
@@ -451,7 +452,6 @@
             </div>
         </div>
     </div>
-    {% if may_set_priority %}
     <div class="card mb-2">
         <div class="card-body py-2">
             <div class="d-flex align-items-center flex-wrap gap-2">
@@ -468,13 +468,14 @@
             </div>
         </div>
     </div>
-    {% endif %}
-    <!-- Row selection is table infrastructure: a plain line right above the table, not a panel. -->
+    <!-- Row selection is table infrastructure: a plain line right above the table, not a panel.
+         It feeds only the target and priority fills, so it shows with them. -->
     <div class="d-flex align-items-center gap-2 mb-1">
         <button type="button" id="plan-select-all" class="btn btn-sm btn-secondary">Select all</button>
         <button type="button" id="plan-select-none" class="btn btn-sm btn-secondary">None</button>
         <span><strong class="plan-selected-count">0</strong> selected</span>
     </div>
+    {% endif %}
 
     <table class="table table-striped table-bordered table-sm align-middle w-auto swf-sortable" data-swf-order="1,asc">
         <thead>
@@ -485,6 +486,7 @@
                 <th>Process</th>
                 <th>Beam</th>
                 <th>Q²</th>
+                <th title="The physics tag's other identity settings: every one without a column of its own here. Hover a cell for their names.">Additional details</th>
                 <th>Generator</th>
                 <th>Sample</th>
                 <th>Requestor</th>
@@ -499,12 +501,13 @@
         <tbody>
         {% for r in rows %}
             <tr data-name="{{ r.name }}" data-pc="{{ r.pc_label }}" data-if="{{ r.if_attr }}"{% if r.if_hidden %} class="swf-if-hidden"{% endif %}>
-                <td><input type="checkbox" class="form-check-input plan-tick"></td>
+                <td>{% if may_set_priority %}<input type="checkbox" class="form-check-input plan-tick">{% endif %}</td>
                 <td data-order="{{ r.pc_label|slice:'2:' }}">{% if r.pc_label %}{% if r.task %}<a href="{% url 'pcs:prod_task_compose' %}?tab=tasks&amp;selected={{ r.task|urlencode }}" title="This configuration's task in the campaign, on the compose page">{{ r.pc_label }}</a>{% else %}<a href="{% url 'pcs:pcs_config_detail' label=r.pc_label %}" title="No task in this campaign yet; the physics configuration page: identity, associations, editions, requests">{{ r.pc_label }}</a>{% endif %}{% if r.background %} <span class="text-nowrap" title="Mixed with background {{ r.background }}: {{ r.background_title }}. A configuration of its own, with its own target and delivery.">+ {{ r.background }}</span>{% endif %}{% endif %}</td>
                 <td><a href="{% url 'pcs:pcs_catalog' %}?q={{ r.name|urlencode }}" title="{{ r.name }}">{{ r.physics }}</a></td>
                 <td>{{ r.process }}</td>
                 <td>{{ r.beam }}</td>
                 <td>{{ r.q2 }}</td>
+                <td title="{{ r.settings_title }}">{{ r.settings }}</td>
                 <td>{% if r.generator != 'unrecorded' %}{{ r.generator }}{% endif %}</td>
                 <td>{{ r.sample }}</td>
                 <td>{% if r.requestors %}{{ r.requestors|join:", " }}{% endif %}</td>
@@ -514,7 +517,7 @@
                 </td>
                 <td class="text-end text-nowrap plan-target-cell" data-current="{{ r.expected_events|default_if_none:'' }}" data-suggest="{{ r.requested_events|default_if_none:'' }}">
                     <span class="plan-target-value">{% if r.expected_events is not None %}{% if r.expected_source == 'included' %}<strong>{{ r.expected_events }}</strong>{% else %}{{ r.expected_events }}{% endif %} <span class="text-muted">· {{ r.expected_source }}</span>{% elif r.requested_events is not None %}{{ r.requested_events }} <span class="text-muted">· requested</span>{% else %}<span class="swf-no-target">no target</span>{% endif %}</span>
-                    <button type="button" class="btn btn-link btn-sm p-0 ms-1 plan-target-edit" title="Set the target for this configuration" aria-label="Set target"><i class="bi bi-pencil-square"></i></button>
+                    {% if may_set_priority %}<button type="button" class="btn btn-link btn-sm p-0 ms-1 plan-target-edit" title="Set the target for this configuration" aria-label="Set target"><i class="bi bi-pencil-square"></i></button>{% endif %}
                 </td>
                 <td class="text-end text-nowrap" data-order="{{ r.delivered_events|default_if_none:'-1' }}">{% if r.delivered_events is not None %}{{ r.delivered_events }}{% endif %}{% for e in r.delivered_split %}<br><small class="text-muted">{% if e.withdrawn %}<s title="Edition {{ e.edition }} is withdrawn (test only); not counted">{{ e.edition }}: {{ e.events }}</s>{% else %}{{ e.edition }}: {{ e.events }}{% endif %}</small>{% endfor %}</td>
                 <td class="text-end">{% if r.completion_pct is not None %}{{ r.completion_pct }}%{% endif %}</td>

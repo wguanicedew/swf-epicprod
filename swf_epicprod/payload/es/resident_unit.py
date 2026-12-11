@@ -49,9 +49,9 @@ def input_skip(start, env=None):
     EPICPROD_SWITCH_ES_INPUT_OFFSET when it is set. A recovery task reads one
     segment of a file whose ranges PanDA numbers from 1; the switch places
     them at the segment's position in the source (NERSC_PERLMUTTER.md, EVGEN
-    input in production). Ranges, unit names, seeds and the record stay in
-    PanDA's terms. Off when unset; a value other than a nonnegative integer
-    is refused."""
+    input in production). Ranges, unit names and the record stay in PanDA's
+    terms; the seed follows the position (seed_chunk). Off when unset; a value
+    other than a nonnegative integer is refused."""
     raw = (os.environ if env is None else env).get('EPICPROD_SWITCH_ES_INPUT_OFFSET', '')
     if raw == '':
         return start - 1
@@ -60,16 +60,28 @@ def input_skip(start, env=None):
     return int(raw) + start - 1
 
 
-def identity(template, chunk, label, skip):
+def seed_chunk(chunk, skip, size, env=None):
+    """The chunk an EVGEN unit's seed is drawn from (run.sh: the chunk plus
+    one): its own, or under EPICPROD_SWITCH_ES_INPUT_OFFSET the chunk of size
+    ``size`` that holds its first event's position in the file, so a unit
+    placed into a file draws the seed a task reading the file from its start
+    gave the same events. run.sh takes it as EPICPROD_SEED_CHUNK."""
+    if (os.environ if env is None else env).get('EPICPROD_SWITCH_ES_INPUT_OFFSET', '') == '':
+        return chunk
+    return f'{skip // size:04d}'
+
+
+def identity(template, chunk, label, skip, seed_from=None):
     """run.sh's output name and seed for a chunk (Argument parsing and the
-    particle gun's seed), from the constants its template recorded."""
+    particle gun's seed), from the constants its template recorded;
+    ``seed_from`` is the unit's seed_chunk when it differs from its chunk."""
     task = template['task']
     taskname = template['taskname'][:len(template['taskname']) - len(task)] + '.' + (label or chunk)
     if template.get('gun_stem_hash'):
         offset = skip if template.get('gun_events') else int(chunk, 10)
         seed = (int(template['gun_stem_hash'], 16) * 10000 + offset + 1) % SEED_MODULUS
     else:
-        seed = int(chunk, 10) + 1
+        seed = int(seed_from or chunk, 10) + 1
     return taskname, max(seed, 1)
 
 
@@ -84,7 +96,8 @@ def check(template, input_local=None):
     run.sh makes itself (a background merge) keeps run.sh."""
     if template.get('version') != 1:
         return f"template version {template.get('version')}"
-    taskname, seed = identity(template, template['chunk'], template.get('label') or '', template['skip'])
+    taskname, seed = identity(template, template['chunk'], template.get('label') or '', template['skip'],
+                              template.get('seed_chunk') or None)
     if (taskname, seed) != (template['taskname'], template['seed']):
         return f"recomputed {taskname} seed {seed}, run.sh had {template['taskname']} seed {template['seed']}"
     values = flag_values(template['npsim_args'])
@@ -184,7 +197,7 @@ def simulate(template, chunk, label, start, count, out, env, scratch):
     removes the unit's scratch."""
     out, scratch = Path(out), Path(scratch)
     skip = input_skip(start, env)
-    taskname, seed = identity(template, chunk, label, skip)
+    taskname, seed = identity(template, chunk, label, skip, env.get('EPICPROD_SEED_CHUNK') or None)
     full = scratch / template['full_dir'] / f'{taskname}.edm4hep.root'
     if handoff_in_place(env):
         # The RECO is written where the harness takes it: the handoff moves

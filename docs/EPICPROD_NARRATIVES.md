@@ -18,7 +18,10 @@ conventions; it never carries the master copy of them.
 **General narrative** — the standing context: the dataset-request provenance
 chain, resource landscape, priority and readiness semantics, naming
 conventions, operational posture. Revised as a dated series; each revision
-is a full re-baseline.
+is a full re-baseline. Each revision states its number in the series and
+links the revision it replaces (`campaign_general_20261208` is revision 2,
+replacing revision 1, `campaign_general_20260708`); the revision number is
+distinct from the page's own corun-ai versions.
 
 **Campaign narrative** — the evolving specification of one campaign:
 purpose, software identity (container, geometry, reconstruction tags), the
@@ -43,6 +46,12 @@ approximation, and a narrative created under one is renamed to the
 canonical name when the campaign materializes. The name is the
 series identity, carried in the corun page's `data.name`; the page title
 is the human title.
+
+A narrative's first version is created by swf-monitor
+`scripts/narrative-create.py` (`--name`, `--title`, `--file`, `--by`),
+which copies the metadata of an existing campaign narrative and records a
+`narrative_created` action; later versions are saved from the narrative's
+page.
 
 ## Lifecycle: versions
 

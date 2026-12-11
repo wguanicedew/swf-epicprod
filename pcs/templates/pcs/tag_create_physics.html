@@ -85,7 +85,7 @@ async function saveTag() {
             const msg = Array.isArray(msgs) ? msgs.join(', ') : msgs;
             const el = document.querySelector(`.field-error[data-field="${field}"]`);
             if (el) el.textContent = msg;
-            else alert(`${field}: ${msg}`);
+            else await swfDialog.alert(`${field}: ${msg}`);
         }
     }
 }

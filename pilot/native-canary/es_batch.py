@@ -96,20 +96,25 @@ def advertise():
 
 
 def decode_failed(message, expected_pandaid):
-    """A failed unit's message as the executor's failed message. Never
+    """A failed unit's message as the executor's failed message, fatal when
+    the payload says so (its range failed twice the same way, the second
+    time in fresh processes: EPICPROD_SWITCH_ES_FATAL_RANGES). Never
     raises: the ES process stops on a message it cannot handle, so a
     malformed report is logged and its ranges left to the server, which
     releases them with the job's other unfinished ranges."""
+    status = 'failed'
     try:
         body = json.loads(message[len(FAILED_PREFIX):])
         ids = [rid for rid in body.get('ids') or []
                if isinstance(rid, str) and re.fullmatch(r'\d+-\d+-\d+-\d+-\d+', rid)
                and int(rid.split('-')[1]) == int(expected_pandaid)]
         text = str(body.get('message') or 'failed')[:300]
+        if body.get('fatal') is True:
+            status = 'fatal'
     except (TypeError, ValueError, AttributeError) as exc:
         logger.error(f'unreadable failed-unit message, its ranges left to the server: {exc}; {message[:300]}')
         ids, text = [], 'unreadable'
-    return {'id': ids[0] if ids else 'none', 'ids': ids[:MAX_MESSAGE_RANGES], 'status': 'failed', 'message': text}
+    return {'id': ids[0] if ids else 'none', 'ids': ids[:MAX_MESSAGE_RANGES], 'status': status, 'message': text}
 
 
 def queue_failed(executor, messages):
@@ -133,7 +138,11 @@ def report_failed(executor, final=False):
     messages = []
     while pending:
         messages.append(pending.popleft())
-    ranges = [{'eventRangeID': rid, 'eventStatus': 'failed', 'errorCode': ErrorCodes.UNKNOWNPAYLOADFAILURE}
+    # A fatal range is one the server does not dispatch again (with the
+    # panda-server patch fine-grained-fatal-ranges; without it, failed).
+    ranges = [{'eventRangeID': rid,
+               'eventStatus': 'fatal' if message.get('status') == 'fatal' else 'failed',
+               'errorCode': ErrorCodes.UNKNOWNPAYLOADFAILURE}
               for message in messages for rid in message.get('ids', [message['id']]) if rid != 'none']
     for first in range(0, len(ranges), REPORT_RANGES):
         batch = ranges[first:first + REPORT_RANGES]
@@ -142,7 +151,8 @@ def report_failed(executor, final=False):
             if answers(data, len(batch)) is None:
                 raise RuntimeError(f'update_event_ranges answered {str(data)[:300]}')
         except Exception as exc:                              # noqa: BLE001
-            rest = [{'id': r['eventRangeID'], 'ids': [r['eventRangeID']]} for r in ranges[first:]]
+            rest = [{'id': r['eventRangeID'], 'ids': [r['eventRangeID']], 'status': r['eventStatus']}
+                    for r in ranges[first:]]
             if final:
                 logger.warning(f'{len(rest)} failed ranges unreported at the end: {exc}; '
                                'the server releases them with the job')
@@ -495,6 +505,21 @@ def prefetch_take(process, max_ranges):
     return got
 
 
+def no_more_events_wait(default):
+    """How long the ES process waits for the payload once it has answered
+    "No more events": the pilot's ``waiting_time`` (30 minutes), or, on a batch
+    pilot, for as long as the payload runs. The ES process stops its message
+    thread when that wait passes, so whatever the payload reports later is
+    never read. The harness's last units and closes run to its own deadline,
+    inside the job's (the pilot stops the job ten minutes before its worker's
+    end): in task 42271 the pilot of each job that reached its file's last
+    range stopped listening 30 minutes after, and the job's last one to three
+    closes, registered at JLab minutes later, went unreported; PanDA released
+    their ranges and a later job made 104,270 of their events again (job
+    6881227, 2 December: timeout 19:57:32Z, closes 20:01-20:05Z)."""
+    return float('inf') if enabled() else default
+
+
 def report_at_once():
     """EPICPROD_ES_REPORT_AT_ONCE=1: finished ranges go to the server as the
     payload reports them (each close as it stands), not at the stage-out gap."""
@@ -562,32 +587,105 @@ def post_finished(executor, messages):
 LOG_KEEP_HEAD = 64 * 1024
 LOG_KEEP_TAIL = 192 * 1024
 LOG_DATA_DIRS = ('run/calibrations', 'run/fieldmaps', 'run/gdml', 'handoff')
+LOG_SUFFIXES = ('.log', '.txt', '.out', '.err')
+_LOGS_ON_NODE = set()                   # log trees log_tree_on_node has made, already trimmed
 
 
-def cut_log(path, head=LOG_KEEP_HEAD, tail=LOG_KEEP_TAIL):
-    """Keep a log's first ``head`` and last ``tail`` bytes, with a line saying
-    how much was cut between them. Returns the bytes cut."""
+def _cut(path, head=LOG_KEEP_HEAD, tail=LOG_KEEP_TAIL):
+    """A log's first ``head`` and last ``tail`` bytes with a line saying how
+    much was cut between them, and the bytes cut; (None, 0) for a log short
+    enough to keep whole."""
     size = os.path.getsize(path)
     if size <= head + tail:
-        return 0
+        return None, 0
     with open(path, 'rb') as handle:
         first = handle.read(head)
         handle.seek(size - tail)
         last = handle.read()
     gone = size - head - tail
-    with open(path, 'wb') as handle:
-        handle.write(first)
-        handle.write(f'\n[... {gone} bytes cut for the job log (es_batch.trim_log_dir) ...]\n'.encode())
-        handle.write(last)
+    return first + f'\n[... {gone} bytes cut for the job log (es_batch.trim_log_dir) ...]\n'.encode() + last, gone
+
+
+def cut_log(path, head=LOG_KEEP_HEAD, tail=LOG_KEEP_TAIL):
+    """Keep a log's first ``head`` and last ``tail`` bytes, with a line saying
+    how much was cut between them. Returns the bytes cut."""
+    text, gone = _cut(path, head, tail)
+    if text is not None:
+        with open(path, 'wb') as handle:
+            handle.write(text)
     return gone
+
+
+def log_tree_on_node(workdir):
+    """The directory an Event Service job's log is made from. Where the
+    launcher names a directory on the node (EPICPROD_NATIVE_UNPACK_DIR, the
+    node's /tmp on Perlmutter), a copy of the job's work directory there
+    holding only what the log keeps (trim_log_dir's rules, and no ROOT files,
+    which the user cleanup removes): each file kept is read once from the work
+    directory and nothing is written or removed there; the pilot's cleanup,
+    rename and tar then run on the node. In the work directory on Perlmutter's
+    /pscratch those steps took 31 minutes and the log was lost (job 6974093,
+    4 December 2026). The work directory itself without such a directory or
+    when the copy fails."""
+    node = os.environ.get('EPICPROD_NATIVE_UNPACK_DIR', '')
+    if not node or not os.path.isdir(node):
+        return workdir
+    import fnmatch
+    import shutil
+    import tempfile
+    started = time.time()
+    totals = {'files': 0, 'cut': 0}
+
+    def copy(source, target, parts):
+        target.mkdir()
+        with os.scandir(source) as listing:
+            entries = list(listing)
+        # es_work/slotNNN/outbox/<unit>: a unit that succeeded leaves its records
+        records = (len(parts) == 4 and parts[0] == 'es_work' and parts[1].startswith('slot')
+                   and parts[2] == 'outbox' and not any(e.name == 'error.json' for e in entries))
+        for entry in entries:
+            here, there = Path(entry.path), target / entry.name
+            if entry.is_symlink():
+                os.symlink(os.readlink(here), there)
+            elif entry.is_dir(follow_symlinks=False):
+                inner = parts + (entry.name,)
+                if not (len(inner) > 2 and inner[0] == 'es_work' and inner[1].startswith('slot')
+                        and '/'.join(inner[2:]) in LOG_DATA_DIRS):
+                    copy(here, there, inner)
+            elif entry.is_file(follow_symlinks=False):
+                if fnmatch.fnmatch(entry.name, '*.root*') or (records and entry.name.endswith('.json')):
+                    continue
+                text = None
+                if parts[:1] == ('es_work',) and here.suffix in LOG_SUFFIXES:
+                    text, gone = _cut(here)
+                    totals['cut'] += gone
+                if text is None:
+                    shutil.copyfile(here, there)
+                else:
+                    there.write_bytes(text)
+                totals['files'] += 1
+
+    try:
+        stage = Path(tempfile.mkdtemp(prefix='job-log.', dir=node)) / Path(workdir).name
+        copy(Path(workdir), stage, ())
+    except OSError as exc:
+        logger.warning(f'job log: not made on the node ({exc}); made in the work directory')
+        return workdir
+    _LOGS_ON_NODE.add(str(stage))
+    logger.info(f'job log: {totals["files"]} files of {workdir} copied to {stage} '
+                f'in {time.time() - started:.0f} s, {totals["cut"]} bytes cut from logs')
+    return str(stage)
 
 
 def trim_log_dir(workdir):
     """Reduce an Event Service job's work directory to its log before the
     pilot archives it: the harness's own files, every log cut to its head and
     tail, failed units whole; no detector data and no records of units that
-    succeeded. A file that cannot be handled is said and left."""
+    succeeded. A file that cannot be handled is said and left. A copy made by
+    log_tree_on_node holds these already."""
     import shutil
+    if str(workdir) in _LOGS_ON_NODE:
+        return
     root = Path(workdir) / 'es_work'
     if not root.is_dir():
         return
@@ -614,7 +712,7 @@ def trim_log_dir(workdir):
                 except OSError as exc:
                     logger.warning(f'job log: {record} not removed: {exc}')
     for path in root.rglob('*'):
-        if path.is_file() and not path.is_symlink() and path.suffix in ('.log', '.txt', '.out', '.err'):
+        if path.is_file() and not path.is_symlink() and path.suffix in LOG_SUFFIXES:
             try:
                 cut += cut_log(path)
             except OSError as exc:

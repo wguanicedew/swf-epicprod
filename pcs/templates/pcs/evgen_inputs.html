@@ -119,7 +119,7 @@
       <div id="evgen-register-other" class="d-none flex-column gap-1 mt-1">
         <textarea id="evgen-register-input" class="form-control form-control-sm" rows="4"
                   style="max-width: 46em; font-family: monospace;"
-                  placeholder="One path per line: the /EVGEN/... path, its /volatile path, or its root:// URL. Blank lines and lines starting with # are skipped."></textarea>
+                  placeholder="One path per line: the /EVGEN/... path, its /cache/eic/EPIC path, or its root:// URL. Blank lines and lines starting with # are skipped."></textarea>
         <div class="d-flex align-items-center flex-wrap gap-2">
           <button type="button" id="evgen-register-path" class="btn btn-sm btn-primary">Register paths</button>
           <label class="btn btn-sm btn-secondary mb-0" for="evgen-register-file">Load a text file</label>
@@ -265,14 +265,14 @@
         throw new Error(m);
       }
       const es = new EventSource("{{ request.META.SCRIPT_NAME }}/api/messages/stream/?msg_types=evgen_rucio_ready");
-      es.addEventListener('evgen_rucio_ready', function (ev) {
+      es.addEventListener('evgen_rucio_ready', async function (ev) {
         let d = {}; try { d = JSON.parse(ev.data); } catch (_) {}
-        if (d.ok === false) { es.close(); busy(false); alert('EVGEN update failed: ' + (d.error || 'unknown error')); }
+        if (d.ok === false) { es.close(); busy(false); await swfDialog.alert('EVGEN update failed: ' + (d.error || 'unknown error')); }
         else { window.location.reload(); }
       });
     } catch (err) {
       busy(false);
-      alert('Could not queue the EVGEN update: ' + err.message);
+      await swfDialog.alert('Could not queue the EVGEN update: ' + err.message);
     }
   });
 })();
@@ -561,13 +561,13 @@
       return r.json();
     }).then(function () {
       window.location.reload();
-    }).catch(function (error) {
+    }).catch(async function (error) {
       const target = statusTarget || statusEl;
       if (target) {
         target.textContent = String(error.message || error);
         target.style.color = '#c62828';
       } else {
-        alert(String(error.message || error));
+        await swfDialog.alert(String(error.message || error));
       }
       refresh();
     });

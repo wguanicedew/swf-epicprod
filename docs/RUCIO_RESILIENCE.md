@@ -4,7 +4,7 @@
 
 On 2026-08-31 a synchronized wave of about 4,800 Perlmutter jobs, started within six minutes when the batch system granted a block of allocations at once, reached the output-registration step together roughly ninety minutes later. The JLab Rucio server shed the excess load — auth handshake timeouts concentrated on the x509 proxy endpoint, dropped connections, and failed registration transactions — and about 4,400 jobs failed at their final step after completing their payload work, roughly 6,500 core-hours of finished processing lost to bookkeeping. Concurrent registrations from other sites succeeded throughout: this was saturation under coherent load, not an outage.
 
-With continuous pressure-driven submission beginning for the 26.09 campaign, registration failure must stop costing completed payload work.
+With continuous pressure-driven submission beginning for the 26.12 campaign, registration failure must stop costing completed payload work.
 
 ## Measure 1 — de-synchronize the load
 

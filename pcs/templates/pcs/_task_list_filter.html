@@ -812,7 +812,7 @@ Context expected:
   allCbs.forEach(c => c.addEventListener('change', refresh));
   const propPanel = document.getElementById('pcs-prop-panel');
   bulkButtons.forEach(b => {
-    b.addEventListener('click', () => {
+    b.addEventListener('click', async () => {
       const action = b.dataset.bulk;
       const ids = Array.from(allCbs).filter(c => c.checked).map(c => c.value);
       if (action === 'propagation' && propPanel) {
@@ -829,7 +829,7 @@ Context expected:
         undoProposals(ids);
         return;
       }
-      alert(`Bulk action "${action}" on ${ids.length} task(s) — not yet wired.`);
+      await swfDialog.alert(`Bulk action "${action}" on ${ids.length} task(s) — not yet wired.`);
     });
   });
   refresh();
@@ -842,8 +842,8 @@ Context expected:
     const quality = (document.getElementById('pcs-ai-quality') || {value:''}).value;
     const verb = decision === 'approve' ? 'Approve and execute' : 'Deny';
     const qnote = quality ? ` (quality: ${quality})` : '';
-    if (!confirm(`${verb} AI proposals on ${names.length} selected dataset(s)${qnote}? `
-                 + 'Rows without a pending proposal are skipped and reported.')) return;
+    if (!(await swfDialog.confirm(`${verb} AI proposals on ${names.length} selected dataset(s)${qnote}? `
+                 + 'Rows without a pending proposal are skipped and reported.'))) return;
     const token = propPanel ? propPanel.querySelector('[name=csrfmiddlewaretoken]').value : '';
     try {
       const r = await fetch('{{ request.META.SCRIPT_NAME }}/ai/api/proposals/decide/', {
@@ -859,10 +859,10 @@ Context expected:
       else parts.push(`${j.denied.length} denied`);
       if (j.stale.length) parts.push(`${j.stale.length} stale (withdrawn — record changed since proposed)`);
       if (j.no_proposal.length) parts.push(`${j.no_proposal.length} had no pending proposal`);
-      alert('AI proposals: ' + parts.join(', ') + '.');
+      await swfDialog.alert('AI proposals: ' + parts.join(', ') + '.');
       window.location.reload();
     } catch (err) {
-      alert('Proposal decision failed: ' + err.message);
+      await swfDialog.alert('Proposal decision failed: ' + err.message);
     }
   }
 
@@ -870,9 +870,9 @@ Context expected:
      pre-approval state and returns the proposals to pending. */
   async function undoProposals(names) {
     if (!names.length) return;
-    if (!confirm(`Undo executed AI proposals on ${names.length} selected dataset(s)? `
+    if (!(await swfDialog.confirm(`Undo executed AI proposals on ${names.length} selected dataset(s)? `
                  + 'Restores the pre-approval state and returns the proposals to pending; '
-                 + 'rows without an executed proposal are skipped and reported.')) return;
+                 + 'rows without an executed proposal are skipped and reported.'))) return;
     const token = propPanel ? propPanel.querySelector('[name=csrfmiddlewaretoken]').value : '';
     try {
       const r = await fetch('{{ request.META.SCRIPT_NAME }}/ai/api/proposals/undo/', {
@@ -885,10 +885,10 @@ Context expected:
       const parts = [`${j.undone.length} undone`];
       if (j.moved.length) parts.push(`${j.moved.length} expired (record changed since execution)`);
       if (j.no_proposal.length) parts.push(`${j.no_proposal.length} had no executed proposal`);
-      alert('AI proposal undo: ' + parts.join(', ') + '.');
+      await swfDialog.alert('AI proposal undo: ' + parts.join(', ') + '.');
       window.location.reload();
     } catch (err) {
-      alert('Undo failed: ' + err.message);
+      await swfDialog.alert('Undo failed: ' + err.message);
     }
   }
 
@@ -934,7 +934,7 @@ Context expected:
       if (!names.length) { resultEl.textContent = 'No tasks selected.'; return; }
       if (!comment) { needComment(); return; }
       commentSettled();
-      if (!confirm(`Set propagation to "${state}" on ${names.length} dataset(s)?`)) return;
+      if (!(await swfDialog.confirm(`Set propagation to "${state}" on ${names.length} dataset(s)?`))) return;
       applyBtn.disabled = true;
       const token = propPanel.querySelector('[name=csrfmiddlewaretoken]').value;
       try {
@@ -947,7 +947,7 @@ Context expected:
         });
         const j = await r.json().catch(() => ({}));
         if (!r.ok) throw new Error(j.detail || 'request failed');
-        alert(`Propagation set to "${state}" on ${j.changed.length} dataset(s)`
+        await swfDialog.alert(`Propagation set to "${state}" on ${j.changed.length} dataset(s)`
               + (j.unchanged.length ? `, ${j.unchanged.length} already there` : '')
               + (j.unknown.length ? `, ${j.unknown.length} unknown: ${j.unknown.join(', ')}` : '')
               + '.');

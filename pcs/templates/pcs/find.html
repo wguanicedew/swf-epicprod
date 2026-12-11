@@ -381,7 +381,28 @@
   const csrf = document.querySelector('input[name="csrfmiddlewaretoken"]').value;
   const postUrl = "{% url 'pcs:find_jev_post' %}";
   const resultUrl = key => "{% url 'pcs:find_jev_result' '0000000000000000' %}".replace('0000000000000000', key);
-  const configUrl = label => "{% url 'pcs:pcs_config_detail' 'pc0' %}".replace('pc0', label);
+  // The user view, when the page is in it, carries to every link the answer makes.
+  const inUserView = document.documentElement.getAttribute('data-user-view') === '1';
+  const configUrl = label => "{% url 'pcs:pcs_config_detail' 'pc0' %}".replace('pc0', label)
+    + (inUserView ? '?user_view=1' : '');
+  const gridsUrl = "{% url 'pcs:status_grids' %}";
+  const basisUrl = "{% url 'pcs:status_grid_basis' %}";
+  /* A ranked configuration's cell on the current campaign's status
+     grids, and the files its delivered count is based on. */
+  function gridLinks(label, grid) {
+    const cell = ((grid || {}).cells || {})[label];
+    if (!cell) return '';
+    const q = new URLSearchParams({campaign: grid.campaign, pc: label});
+    if (inUserView) q.set('user_view', '1');
+    let out = '<div class="small"><a href="' + gridsUrl + '?' + esc(q.toString()) + '">in the grid</a>';
+    if (cell.delivered_edition) {
+      q.set('edition', cell.delivered_edition);
+      if (cell.edition) q.set('name', cell.edition);
+      out += ' &middot; <a href="' + basisUrl + '?' + esc(q.toString()) + '">delivered files ('
+        + esc(cell.delivered_edition) + ')</a>';
+    }
+    return out + '</div>';
+  }
   const streamUrl = "{{ request.META.SCRIPT_NAME }}/api/messages/stream/?msg_types=jev_like_ready";
   let es = null, pollTimer = null;
 
@@ -391,13 +412,13 @@
     if (pollTimer) { clearInterval(pollTimer); pollTimer = null; }
     btn.disabled = false;
   }
-  function render(answer) {
+  function render(answer, grid) {
     stop();
     if (answer.error) { statusEl.textContent = 'Jev could not answer: ' + answer.error; return; }
     const levels = answer.levels || [];
     const rows = (answer.ranked || []).map((n, i) =>
       '<tr><td>' + (i + 1) + '</td><td class="text-nowrap"><a href="' + configUrl(n.label) + '">' + esc(n.label)
-      + '</a> <a class="small" href="' + configUrl(n.label) + '#like-this-one">like this one</a></td><td>'
+      + '</a> <a class="small" href="' + configUrl(n.label) + '#like-this-one">like this one</a>' + gridLinks(n.label, grid) + '</td><td>'
       + esc(levels[n.level] || '') + '</td><td>' + esc(n.text) + '</td><td title="confidence '
       + Number(n.confidence).toFixed(2) + '">' + Number(n.score).toFixed(2) + '</td></tr>');
     table.querySelector('tbody').innerHTML = rows.join('');
@@ -409,7 +430,7 @@
       const r = await fetch(resultUrl(key));
       if (!r.ok) return false;
       const d = await r.json();
-      if (d.answer) { render(d.answer); return true; }
+      if (d.answer) { render(d.answer, d.grid); return true; }
     } catch (e) { /* transient; the poll retries */ }
     return false;
   }
@@ -429,7 +450,7 @@
       d = await r.json();
       if (!r.ok) { statusEl.textContent = d.error || ('HTTP ' + r.status); stop(); return; }
     } catch (e) { statusEl.textContent = 'The request failed: ' + e; stop(); return; }
-    if (d.answer) { render(d.answer); return; }
+    if (d.answer) { render(d.answer, d.grid); return; }
     const deadline = Date.now() + 90000;
     es = new EventSource(streamUrl);
     es.onmessage = ev => {
@@ -452,7 +473,7 @@
   <div id="pcs-find-bar" class="mb-3"></div>
   {% endif %}
   {% if has_unregistered %}
-  <p class="text-muted mb-2"><strong>EVGEN (unregistered):</strong> generator inputs implied by produced data but not registered in Rucio: the files exist at the direct path shown, and there is no Rucio record to link. The path links to its row on the <a href="{% url 'pcs:evgen_inputs' %}?view=coverage">registration coverage</a> worklist of EVGEN Inputs, where it can be registered.</p>
+  <p class="text-muted mb-2"><strong>EVGEN (unregistered):</strong> generator inputs implied by produced data but not registered in Rucio: the files exist at the direct path shown, and there is no Rucio record to link. The path links to its row on the <a href="{% url 'pcs:evgen_inputs' %}?view=coverage{% if user_view %}&amp;user_view=1{% endif %}">registration coverage</a> worklist of EVGEN Inputs, where it can be registered.</p>
   {% endif %}
   <table id="pcs-find-table" class="table table-striped table-bordered table-sm align-middle w-auto swf-sortable">
     <thead>
@@ -470,14 +491,15 @@
         {% if e.pwg_resolved %}{% include "pcs/_evgen_priority_cell.html" with priority=e.pwg_priority readonly=True %}{% else %}<td class="text-muted text-nowrap" data-sort-val="10" title="no EVGEN input resolved">no EVGEN input</td>{% endif %}
         <td>
           {% if e.did %}
-          <a href="{% url 'pcs:rucio_did_detail' e.scope e.name %}">{{ e.did }}</a>
+          <a href="{% url 'pcs:rucio_did_detail' e.scope e.name %}{% if user_view %}?user_view=1{% endif %}">{{ e.did }}</a>
           {% else %}
-          <a href="{% url 'pcs:evgen_inputs' %}?view=coverage&amp;q={{ e.evgen_path|urlencode }}" title="This path's row on the registration worklist">{{ e.evgen_path }}</a>
+          <a href="{% url 'pcs:evgen_inputs' %}?view=coverage&amp;q={{ e.evgen_path|urlencode }}{% if user_view %}&amp;user_view=1{% endif %}" title="This path's row on the registration worklist">{{ e.evgen_path }}</a>
           <div class="small text-muted">{{ e.xrootd_path }}</div>
-          <div class="small">stated with its direct path on the <a href="{% url 'pcs:rucio_did_detail' e.scope e.name %}">produced dataset&rsquo;s page</a></div>
+          <div class="small">stated with its direct path on the <a href="{% url 'pcs:rucio_did_detail' e.scope e.name %}{% if user_view %}?user_view=1{% endif %}">produced dataset&rsquo;s page</a></div>
           {% endif %}
         </td>
-        <td class="text-nowrap">{% if e.pc %}<a href="{% url 'pcs:pcs_config_detail' label=e.pc %}">{{ e.pc }}</a> <a href="{% url 'pcs:pcs_config_detail' label=e.pc %}#like-this-one" class="small" title="Its nearest configurations, ranked by Jev (experimental)">like this one</a>{% endif %}</td>
+        <td class="text-nowrap">{% if e.pc %}<a href="{% url 'pcs:pcs_config_detail' label=e.pc %}{% if user_view %}?user_view=1{% endif %}">{{ e.pc }}</a> <a href="{% url 'pcs:pcs_config_detail' label=e.pc %}{% if user_view %}?user_view=1{% endif %}#like-this-one" class="small" title="Its nearest configurations, ranked by Jev (experimental)">like this one</a>{% if e.grid %}
+          <div class="small"><a href="{% url 'pcs:status_grids' %}?campaign={{ e.campaign|urlencode }}&amp;pc={{ e.pc|urlencode }}{% if user_view %}&amp;user_view=1{% endif %}" title="Its cell on the {{ e.campaign }} status grids: {{ e.grid.label }}">in the grid</a>{% if e.grid.delivered_edition %} &middot; <a href="{% url 'pcs:status_grid_basis' %}?campaign={{ e.campaign|urlencode }}&amp;pc={{ e.pc|urlencode }}&amp;edition={{ e.grid.delivered_edition|urlencode }}{% if e.grid.edition %}&amp;name={{ e.grid.edition|urlencode }}{% endif %}{% if user_view %}&amp;user_view=1{% endif %}" title="The files the grid's delivered count is based on, with the list as root:// addresses">delivered files ({{ e.grid.delivered_edition }})</a>{% endif %}</div>{% endif %}{% endif %}</td>
         <td>{{ e.campaign|default:"&mdash;" }}</td>
         <td data-sort-val="{{ e.files|default:0 }}">{{ e.files|default:"&mdash;" }}</td>
         <td data-sort-val="{{ e.bytes|default:0 }}">{% if e.bytes %}{{ e.bytes|filesizeformat }}{% else %}&mdash;{% endif %}</td>

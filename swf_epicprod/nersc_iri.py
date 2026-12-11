@@ -101,6 +101,18 @@ class Client:
                 return None
             raise
 
+    def ls(self, path):
+        """The directory's entries, each a record with its full path as
+        ``name``, its ``type`` ('f', 'd', ...) and ``size``, the directory's
+        own entry among them; [] when the directory does not exist. One call
+        whatever the number of entries."""
+        try:
+            return self.call('GET', self._fs_path('ls'), params={'path': path})['output'] or []
+        except IriError as exc:
+            if 'No such file' in str(exc) or 'not found' in str(exc).lower():
+                return []
+            raise
+
     def mkdir(self, path):
         return self.call('POST', self._fs_path('mkdir'),
                          body=json.dumps({'path': path, 'parent': True}).encode())

@@ -30,7 +30,7 @@ reason to keep the standard rollout on the older bootstrap.
 
 | Site | Deployment status |
 | --- | --- |
-| OSG | Direct-pilot production launcher, archive `092ac705`, both 26.07.1 and 26.07.3; completed and registered jobs on both images. |
+| OSG | Direct-pilot production launcher, both 26.07.1 and 26.07.3. Since 2026-12-08 archive `5f5eb1d6`, built from epic5 as for GREX and JLab (OSG_SUBMISSION.md, The direct pilot from the epic5 build); before, `092ac705` from the upstream 3.14.3.3 release, with completed and registered jobs on both images. |
 | GREX | Standard production template switched to the direct-pilot launcher at 17:33:09 UTC. Archive `9532f30b` retains GREX's epic5 operational fixes. All current queued/running jobs use 26.07.3. First Harvester production submission from this template is still to be observed. |
 | Perlmutter | Off for allocation usage; the existing site launcher still uses the ALRB Python setup. Standard native migration is not deployed. |
 | Google | Off by operator instruction; no direct-pilot production rollout verified. |
@@ -75,16 +75,17 @@ and [HTCondor container execution documentation](https://htcondor.readthedocs.io
 
 ## Preserve the actual deployed baselines
 
-The active OSG queue and GREX use different archives. The candidate is
-built separately from each; applying a patch to the reference clone would
-not establish what was changed in either deployed pilot.
+Until 2026-12-08 the active OSG queue and GREX used different baselines,
+and each candidate was built separately from its own; applying a patch to the
+reference clone would not establish what was changed in either deployed
+pilot. Since 2026-12-08 OSG's archive is built from the epic5 baseline too.
 
 | Queue | Baseline | SHA-256 |
 |---|---|---|
-| BNL_OSG_PanDA_1 | `pilot3-3.14.3.3.tar.gz` | `5fa3371510991b4ef059c9a47feb68b6cb780fca90e606734d99aa1b3c1e41e2` |
-| UM_GREX_PanDA_1 | `pilot3-3.14.3.3-epic5.tar.gz` | `43a5c43838b0371014bb3dd10208d20f69d4edf1c8e08928cd18cd6306eb4144` |
+| BNL_OSG_PanDA_1, until 2026-12-08 | `pilot3-3.14.3.3.tar.gz` | `5fa3371510991b4ef059c9a47feb68b6cb780fca90e606734d99aa1b3c1e41e2` |
+| UM_GREX_PanDA_1, JLAB_PanDA_1; BNL_OSG_PanDA_1 since 2026-12-08 | `pilot3-3.14.3.3-epic5.tar.gz` | `43a5c43838b0371014bb3dd10208d20f69d4edf1c8e08928cd18cd6306eb4144` |
 
-The OSG archive is under `/cvmfs/eic.opensciencegrid.org/panda/pilot/`;
+The 3.14.3.3 release is under `/cvmfs/eic.opensciencegrid.org/panda/pilot/`;
 the epic5 archive is under its `canary/` directory. That directory's
 `pilot3.tar.gz` pointer is consumed by production. **Its name does not
 make it a safe place to substitute an experimental archive.**
@@ -109,8 +110,9 @@ python3 pilot/native-canary/build.py \
 
 Five pilot files change: the ePIC container wrapper, the new native
 container module, the ePIC memory-monitor setup, and a task-specific test
-guard in job acquisition, plus an explicit pilot-log upload scheme in the
-Rucio copy tool. `pilot/util/https.py` is identical to its
+guard in job acquisition, plus the upload protocol in the Rucio copy tool
+(an explicit pilot-log scheme; since 1 December, a protocol the catalog
+registers for every upload). `pilot/util/https.py` is identical to its
 baseline, including authentication and token refresh.
 
 ## Credentials and configuration
@@ -141,8 +143,9 @@ and checksum verification succeeded, but PanDA's adder rejected that PFN
 because the RSE's DAVS read/write priorities are zero. Both queues'
 declared pilot-log write protocol is `root`. The isolated launcher sets
 `EPICPROD_CANARY_LOG_SCHEME=root`, and the candidate copy tool passes it
-as Rucio's `force_scheme` for log files only. It does not change payload
-uploads, the RSE, CRIC, or the server.
+as Rucio's `force_scheme` for log files. It does not change the RSE, CRIC,
+or the server. Other pilot uploads kept the client's choice until 1 December
+(Uploads by a protocol the catalog refuses, below).
 
 Each isolated submission receives the queue's current configuration as
 files, with `timefloor=0` for one test job. Full queue and storage data are
@@ -699,6 +702,68 @@ site-canary (`spec-instant.json`) finished in 7 seconds on GREX (job
 (job 6609581), and the payload canaries 6609578 (GREX) and 6609579 (JLab)
 finished with their 100 events.
 
+### Uploads by a protocol the catalog refuses, 1 December
+
+A pilot-uploaded output to `BNL_PROD_DISK_1` was stored but not
+registered. GREX job 6712275 (Zhaoyu Yang's prun test, 27 November)
+uploaded `myout.txt` over davs with a matching checksum, and PanDA's adder
+then failed with DDM error 200, Rucio's "No protocol for provided settings
+found". On that RSE davs serves third-party copy only, its read, write and
+delete priorities 0, and root is the write protocol. The Rucio server reads
+a priority of 0 as disabled. The image's Rucio client, 40.2.0, keeps it and
+sorts it first, so the upload goes by davs and the server refuses to
+register the file. An upload whose davs attempt fails and falls back to root
+registers (job 6608505). Pilot logs already went by root
+(`EPICPROD_CANARY_LOG_SCHEME`, above). Payload outputs are registered by the
+payload and were not affected.
+
+`build.py` now gives every upload the RSE's best protocol whose write
+priority is above 0, wan before lan, read from the RSE information the
+upload client itself reads. The pilot-log scheme still decides for logs,
+and an RSE whose protocols cannot be read leaves the choice to the client.
+The archive `2cf83687` differs from `61fb982a` only in
+`pilot/copytool/rucio.py`. GREX's template moved to
+`native-grex-writescheme-a455900` at 11:56:19 ET on 1 December
+(`scripts/retarget-native-grex.py`, label `writescheme`), and JLab's was
+re-rendered from it at 11:56:35 ET (distcomp-services
+`harvester/CHANGES.md`). site-canary's `spec-output.json` probe, task 42288
+(job 6881188) on a new-runtime GREX pilot, finished with its output
+registered on `BNL_PROD_DISK_1` by root.
+
+### A linked proxy across the nested launch, 3 December
+
+Every job of task 42319, the first on JLab in an image other than the
+pilot's own (26.07.4 against the bootstrap 26.07.3), failed registration
+with payload exit 78 (job 6881372). The payload found neither a PanDA token
+nor the pilot's proxy ("tokens: no PanDA token or pilot proxy in the
+environment"), so it signed in to JLab Rucio with the JLab `eicprod`
+proxy, which the server refused as expired. The pilot's proxy,
+`pilot-1/x509up_u1000`, is a link the launcher makes to the copy shipped
+in the batch job's directory (`EPICPROD_NATIVE_ASSETS`). The nested launch
+bound the link's directory and not the one it resolves to, so inside the
+job's image the link was dangling. GREX is unaffected: its multipilot
+copies the shipped files into the worker scratch, which every nested launch
+binds. A job in the pilot's own image runs in place and sees the file.
+
+`native_container.py` now binds, for each credential path
+(`X509_USER_PROXY`, `PILOT_X509_USER_PROXY` and the token variables), the
+directory it resolves to as well as its own, except a directory under
+`/var/lib`, which the launch's tmpfs covers. The archive `03fda01c` differs
+from `2cf83687` only in that file. JLab's template moved to runtime
+`native-grex-credlink-043feac` at 11:29:10 ET on 3 December, rendered by
+`scripts/render-native-jlab.py` from a copy of GREX's template pointed at
+that runtime; GREX's own template is unchanged (distcomp-services
+`harvester/CHANGES.md`). The 34 JLab pilots submitted before then were
+killed through Harvester at 11:56 ET (`scripts/harvester-kill-workers-before.py`).
+Verified in production: task 42321, also 26.07.4 on JLab, finished 30 jobs
+on new-runtime pilots from 11:30 ET with their outputs registered (job
+6885759, Condor 32304.1).
+
+OSG cannot meet this failure: its pilots run with nesting off and serve
+only their own image, and the front places a task only on a queue whose
+pilots report serving its image (`queues.image_problem`), so a 26.07.4 task
+is not placed on OSG while its pilots serve 26.07.1 and 26.07.3.
+
 ### Shared spool exhaustion, 25–26 October
 
 The GREX CE spool is one 196 GiB NFS filesystem, `/var/lib/condor-ce`,
@@ -808,3 +873,102 @@ still needed before the next channel trial. No label or workqueue
 configuration has been changed. This trial does not replace the separate
 GREX ordinary-pilot gate, Condor 27242.0.
 
+
+## OSG Event Service test
+
+The OSG direct pilot (archive lineage `092ac705`, pilot 3.14.3.3) predates the
+upstream correction that passes the pilot arguments to the Event Service
+payload command, and it carries neither the yampl channel nor the batched
+range channel (`pilot/user/epic/es_batch.py`). Fine-grained ES jobs that
+ordinary OSG pilots take fail in `get_payload_command` with pilot error 1310
+(task 42341, job 6947957). The production OSG pilots are unchanged; ES is
+tested on task-bound pilots outside Harvester.
+
+`scripts/stage-osg-es-test.py`, run as atlpan on osgsub01, downloads the
+Perlmutter ES runtime (`native-runtime-perlmutter-es-batch-b42c479.tar.gz`,
+SHA-256 `e0034eb0…a253`, pilot archive `6f3897de…d7ac`), checks it, unpacks
+it into a new directory, and replaces its queue data with the OSG queue's,
+adding `es_events` and `es_failover` as copies of `pw`. The pilots are
+described and submitted by `scripts/submit-native-cohort.py` with `--direct
+--task`, the runtime directory as `--dir`, the task's image, `--env` for the
+settings the Perlmutter launcher exports (`EPICPROD_ES_CHANNEL` naming the
+Python 3.13 channel, `PILOT_ES_EXECUTOR_TYPE=generic`,
+`EPICPROD_SWITCH_ES_BATCH_CHANNEL=1`, `EPICPROD_ES_STAGEOUT_GAP=300`) and
+`--require 'HAS_CVMFS_eic_opensciencegrid_org == True'` for the channel, and
+`--env ATHENA_PROC_NUMBER=1`: a task with `ES_SLOTS=auto` takes its slot count
+from `ATHENA_PROC_NUMBER`, otherwise from every core in the process's CPU
+affinity.
+
+Task 42341 finished all 10 of its files, 100 events, with no final failure.
+Its first job, 7024106, finished its 10 events (`fg_done`) on pilot 56535.0 at
+CNAF: the batched channel and the yampl channel work on OSG. Four of the first
+five pilots, with and without `ATHENA_PROC_NUMBER=1`, were held by Condor for
+memory above the production template's 4096 MB request, and their jobs failed
+with SIGTERM (pilot error 1201) and were retried. The task's payload switches (a
+resident simulation unit and a reconstruction pool of three) exceed 4 GB in one
+slot; the pilots that ran the remaining jobs requested 8192 MB (`--memory`) with
+`ATHENA_PROC_NUMBER=1`. The held pilots were removed. A description written as
+root leaves the log directory owned by root and Condor cannot return the logs;
+the submitter now gives it to atlpan.
+
+Task binding does not keep ordinary pilots from the task's jobs. With no
+ordinary OSG pilot running, the bound pilots were started first and the
+paused task was resumed only once they were running and requesting its jobs;
+with ordinary pilots running, each job is reserved and handed over as in the
+Test record above.
+
+### A pilot that stops after its first job
+
+Six of the seven 42341 pilots whose logs were returned stopped after one job,
+five after their first and 56538.4 after its second:
+
+```
+unexpected exception caught by thread run() function: (<class 'FileNotFoundError'>, ...)
+setting graceful stop in 10 s since there is no point in continuing
+```
+
+The Event Service executor changes the pilot's current directory to the job's
+work directory (`BaseExecutor.set_payload`) and changes it back in
+`BaseExecutor.stop()`. The job cleanup (`processes.cleanup`) removes the work
+directory and then runs `kill_orphans`, whose `whoami()` executes a command in
+`os.getcwd()`. The two run in separate threads. Where the executor stops first
+(56538.3, half a second before the cleanup), the pilot is back in its main work
+directory and requests its next job. Where the cleanup runs first (56537.0),
+`getcwd()` fails in the removed directory, the exception ends the retrieve
+thread and the pilot stops. Upstream pilot `master` and `next` carry the same
+code.
+
+`scripts/build-native-es-batch.py` adds `leave_work_dir` to
+`pilot/util/processes.py`: before removing the work directory, the cleanup moves
+the pilot to the directory's parent when the current directory is inside it or
+no longer exists. The upstream change is branch `epic-es-cleanup-workdir-next`
+of `wenaus/pilot3` (distcomp-services `pilot/CHANGES.md`). The runtime
+`native-runtime-perlmutter-es-batch-dcefc42` (pilot archive
+`7a0785c0afe4a894498fba77bdd529f549af6fc02d4850a0ad9edc87f93eb9e5`) carries it;
+`stage-osg-es-test.py` staged it on osgsub01 with `--url` and `--sha256` naming
+that runtime.
+
+Two PCS trials of 20 events composed for `BNL_OSG_PanDA_1`
+(`group.EIC.26.07.3.epic_craterlake.p1107.e37.s11.r11.3to50deg.cES000004.trial`
+and `.trial2`, JEDI tasks 42400 and 42401) tested the fix, each bound to one
+pilot. The PCS submit API refuses Event Service on OSG
+(`front.event_service_misplaced`), so the trials were submitted with
+`scripts/submit-es-canary.py`, paused at submission and resumed once their
+pilot was running. Pilot 56539 was evicted at CNAF before any job (Condor code
+1005) and removed by the template's periodic removal; 56541 replaced it. Both
+jobs finished their 20 events with error codes zero. On 56541 (job 7024130) the
+executor stopped before the cleanup, and the fix had nothing to do. On 56540
+(job 7024132) the cleanup ran with the pilot still in the work directory; the
+pilot logged `changing current dir from /srv/PanDA_Pilot-7024132 to /srv before
+removing /srv/PanDA_Pilot-7024132`, removed the directory, requested work every
+minute for half an hour and finished with exit code 0.
+
+| Item | Value |
+|---|---|
+| Runtime directory | `/var/data/atlpan/native-es-test-20261207` |
+| Pilots | Condor 56535.0–2 (4096 MB, without `ATHENA_PROC_NUMBER`), 56536.0–1 (4096 MB, with it), 56537.0–1 and 56538.0–5 (8192 MB, with it); tag `epic-native-es-test-20261207`, 1 core, 26.07.3 image |
+| First finished job | 7024106, 10 events, pilot 56535.0 |
+| Task | 42341, resumed 7 December 11:50 ET; all 10 files finished |
+| Fix runtime directory | `/var/data/atlpan/native-es-fix-20261207` |
+| Fix pilots | Condor 56539, 56540, 56541 (8192 MB, `ATHENA_PROC_NUMBER=1`); tag `epic-native-es-fix-20261207` |
+| Fix trials | 42400 (job 7024130, pilot 56541), 42401 (job 7024132, pilot 56540) |

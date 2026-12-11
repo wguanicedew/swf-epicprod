@@ -1,0 +1,136 @@
+{% extends 'base.html' %}
+{% load humanize %}
+{% block title %}Delivered events: {{ pc }} {{ edition }}{% endblock %}
+{% block content %}
+<style>
+  .sb-page p, .sb-page li { font-size: 1.15rem; }
+  .sb-page h1 { font-size: 2.3rem; }
+  .sb-page h2 { font-size: 1.7rem; background-color: #e7f1fb; padding: 0.4rem 0.6rem;
+                border-radius: 0.25rem; margin-top: 1.6rem; margin-bottom: 0.8rem; }
+  .sb-page table th, .sb-page table td { font-size: 1.05rem; }
+  .sb-page td.sb-num, .sb-page th.sb-num { text-align: right; }
+  .sb-out { color: #8a5a00; }
+</style>
+<div class="container-fluid sb-page">
+  <h1>Delivered events and the files behind them</h1>
+  <p>
+    <a href="{% url 'pcs:status_grids' %}?campaign={{ campaign|urlencode }}{% if user_view %}&amp;user_view=1{% endif %}">Production status grids</a>
+  </p>
+  <p>
+    Configuration <strong>{{ pc }}</strong>, edition <strong>{{ edition }}</strong>,
+    campaign <strong>{{ campaign }}</strong>.
+  </p>
+  {% if evgen_sources %}
+  <p>
+    EVGEN input of the tasks behind this count, as PCS resolves it now:{% for s in evgen_sources %}{% if not forloop.first %},{% endif %}
+    {% if s.in_rucio %}<a href="{% url 'pcs:rucio_did_detail' scope=s.scope name=s.name %}{% if user_view %}?user_view=1{% endif %}">{{ s.did }}</a>{% else %}{{ s.path }} (the path the request or its EVGEN record names; not matched in Rucio){% endif %}{% endfor %}.
+    {% if evgen_sources|length > 1 %}A task with an event target reads them in name order and stops at its target, so it may have read only the first.{% endif %}
+  </p>
+  {% elif evgen_sources is not None %}
+  <p>No EVGEN input is recorded for the tasks behind this count. A particle-gun sample has none.</p>
+  {% endif %}
+  <p>
+    This page lists only the datasets and files the delivered event count is based on.
+    {% if edition_name %}
+    <a href="{% url 'pcs:pcs_edition_data' name=edition_name %}{% if user_view %}?user_view=1{% endif %}">The configuration's data page</a>
+    lists every Rucio dataset of the configuration, across campaigns, editions and stages.
+    {% endif %}
+  </p>
+
+  {% if not available %}
+  <p>The delivery basis has not been recorded yet; the nightly delivery rebuild writes it.</p>
+  {% elif not datasets %}
+  <p>
+    The delivery record{% if through_day %}, complete through {{ through_day }},{% endif %}
+    holds no files for this configuration and edition.
+  </p>
+  {% else %}
+  <p>
+    <strong>{{ totals.events|intcomma }}</strong> events ({{ events_label }}) in
+    <strong>{{ totals.files|intcomma }}</strong> files of
+    <strong>{{ datasets|length }}</strong> Rucio dataset{{ datasets|length|pluralize }},
+    as the delivery record counts them, complete through <strong>{{ through_day }}</strong>.
+    This is the count the grid cell shows when the grid was built from the same record.
+  </p>
+  <ul>
+    <li>Each file counts once, by its latest try: where a later try ran the same file again, that copy counts and the earlier tries' copies are left out. Two copies of a file in one try count once, by the one registered later. A copy with no measured event count does not replace a measured one.</li>
+    <li>A file registered after {{ through_day }} joins the count at the next nightly rebuild, and supersedes nothing until then.</li>
+    <li>A counted file with no measured event count adds no events{% if totals.unmeasured %}: {{ totals.unmeasured|intcomma }} here{% endif %}.</li>
+    <li>Only this edition is counted; the configuration's other editions and stages are on {% if edition_name %}<a href="{% url 'pcs:pcs_edition_data' name=edition_name %}{% if user_view %}?user_view=1{% endif %}">its data page</a>{% else %}its data page{% endif %}.</li>
+  </ul>
+
+  <h2>Rucio datasets</h2>
+  <table class="table table-bordered table-sm align-middle w-auto">
+    <thead>
+      <tr><th>Dataset</th><th class="sb-num">Files counted</th><th class="sb-num">Events</th>
+          <th class="sb-num">Size</th><th class="sb-num">No event count</th>
+          <th class="sb-num">Superseded</th><th class="sb-num">After the record</th>
+          <th>Registered</th><th></th></tr>
+    </thead>
+    <tbody>
+      {% for d in datasets %}
+      <tr>
+        <td><a href="{% url 'pcs:rucio_did_detail' 'epic' d.did_name %}{% if user_view %}?user_view=1{% endif %}"
+               title="live Rucio detail: metadata, replicas, files">epic:{{ d.location }}</a></td>
+        <td class="sb-num">{{ d.files|intcomma }}</td>
+        <td class="sb-num">{{ d.events|intcomma }}</td>
+        <td class="sb-num">{{ d.bytes|filesizeformat }}</td>
+        <td class="sb-num">{{ d.unmeasured|intcomma }}</td>
+        <td class="sb-num{% if d.superseded %} sb-out{% endif %}">{{ d.superseded|intcomma }}</td>
+        <td class="sb-num{% if d.after_record %} sb-out{% endif %}">{{ d.after_record|intcomma }}</td>
+        <td>{% if d.first_day %}{{ d.first_day }}{% if d.last_day != d.first_day %} to {{ d.last_day }}{% endif %}{% endif %}</td>
+        <td><a href="?{{ query }}&dataset={{ d.location|urlencode }}{% if user_view %}&amp;user_view=1{% endif %}#files">files</a></td>
+      </tr>
+      {% endfor %}
+    </tbody>
+    <tfoot>
+      <tr><th>Total</th><th class="sb-num">{{ totals.files|intcomma }}</th>
+          <th class="sb-num">{{ totals.events|intcomma }}</th>
+          <th class="sb-num">{{ totals.bytes|filesizeformat }}</th>
+          <th class="sb-num">{{ totals.unmeasured|intcomma }}</th>
+          <th class="sb-num">{{ totals.superseded|intcomma }}</th>
+          <th class="sb-num">{{ totals.after_record|intcomma }}</th><th></th><th></th></tr>
+    </tfoot>
+  </table>
+
+  <h2 id="files">Files</h2>
+  <p>
+    {% if location %}Dataset <strong>epic:{{ location }}</strong> ·
+    <a href="?{{ query }}{% if user_view %}&amp;user_view=1{% endif %}#files">all datasets</a> ·{% endif %}
+    <a href="?{{ query_dataset }}&format=root{% if user_view %}&amp;user_view=1{% endif %}">File list as root:// addresses</a> ·
+    <a href="?{{ query_dataset }}&format=csv{% if user_view %}&amp;user_view=1{% endif %}">file list (CSV)</a> ·
+    <a href="?{{ query_dataset }}&format=csv&urls=1{% if user_view %}&amp;user_view=1{% endif %}">CSV with root:// addresses</a>
+  </p>
+  <p>
+    The root:// list is the counted files, one address a line, ready to pass to an
+    analysis. Each address is the file's replica on {{ root_rses }}, looked up in
+    JLab Rucio when the list is asked for, so it needs a sign-in. A counted file
+    with no available replica there has no address and is left out of the list;
+    the CSV with addresses lists every file and leaves its address empty.
+  </p>
+  <table class="table table-bordered table-sm align-middle w-auto">
+    <thead>
+      <tr><th>File</th>{% if not location %}<th>Dataset</th>{% endif %}
+          <th class="sb-num">Events</th><th class="sb-num">Size</th><th>Registered</th><th>In the count</th></tr>
+    </thead>
+    <tbody>
+      {% for f in files %}
+      <tr>
+        <td title="epic:{{ f.name }}">{{ f.file }}</td>
+        {% if not location %}<td class="small">{{ f.location }}</td>{% endif %}
+        <td class="sb-num">{% if f.events is None %}<span class="text-muted">not measured</span>{% else %}{{ f.events|intcomma }}{% endif %}</td>
+        <td class="sb-num">{{ f.bytes|filesizeformat }}</td>
+        <td>{{ f.registered|slice:":19" }}</td>
+        <td{% if f.standing != 'counted' %} class="sb-out"{% endif %}>{{ f.standing_text }}</td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+  <p>
+    {% if page > 1 %}<a href="?{{ query_dataset }}&page={{ page|add:"-1" }}{% if user_view %}&amp;user_view=1{% endif %}#files">Previous {{ page_size }}</a>{% endif %}
+    {% if more %}{% if page > 1 %} · {% endif %}<a href="?{{ query_dataset }}&page={{ page|add:"1" }}{% if user_view %}&amp;user_view=1{% endif %}#files">Next {{ page_size }}</a>{% endif %}
+    {% if page > 1 or more %} · page {{ page }}; the CSV holds every file.{% endif %}
+  </p>
+  {% endif %}
+</div>
+{% endblock %}

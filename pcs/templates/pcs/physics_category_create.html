@@ -42,7 +42,7 @@ async function createCategory() {
         for (const [field, msgs] of Object.entries(errors)) {
             const el = document.querySelector(`.field-error[data-field="${field}"]`);
             if (el) el.textContent = Array.isArray(msgs) ? msgs.join(', ') : msgs;
-            else alert(`${field}: ${msgs}`);
+            else await swfDialog.alert(`${field}: ${msgs}`);
         }
     }
 }

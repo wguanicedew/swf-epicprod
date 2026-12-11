@@ -112,6 +112,9 @@ Three consequences, and they are the whole of the collision question:
   fails with a duplicate DID.
 - **A `.tryN` rerun cannot collide.** PCS sets `TAG_PREFIX=tryN` in the
   payload environment, so the try writes under `RECO/<version>/<config>/tryN/...`.
+  A task with its own output prefix (a background-mixed task's
+  `bg_tag_prefix`) has the try joined below it:
+  `RECO/<version>/<config>/<prefix>/tryN/...`.
   Ghosts from earlier tries are in a different namespace and are
   irrelevant.
 - **A resubmission made outside PCS collides.** It sets no prefix, so
@@ -224,9 +227,20 @@ by which an OSG glidein evicts a job over its memory request) move the
 job's inputs to the next step of 1000, 2000, 3000, 4000, 6000 and
 8000 MB, and once more than 30% of a task's inputs are above its
 `ramCount` the task's own `ramCount` is raised, so its remaining jobs
-start at the larger size. The queues are push-mode, so each retry's
-worker is requested at the job's new size. A running task needs no
-operator action, no kill and no configuration edit.
+start at the larger size. A queue's `maxrss` does not hold a raised
+job back from a task already placed on that queue: JEDI's brokerage
+compares memory with `maxrss` only for a task with no site, and the
+dispatcher gives a job to any pilot that reports at least the job's
+memory, which the pilot reads from its node. The raised job runs in
+whatever slot its pilot holds. On `BNL_OSG_PanDA_1`, whose pilots ask
+the pool for 4,096 MB, task 42182's jobs raised to 6,000 MB ran on
+27 November 2026: 294 finished and 589 were evicted on memory again,
+each eviction spending one of the input's attempts. Where the slot
+holds the raised size, a running task needs no operator action, no
+kill and no configuration edit; where it does not, the pilots' memory
+request is raised with the queue's `maxrss` (on OSG a fixed 4,096 MB
+in the submit description, OSG_SUBMISSION.md), or the work is moved
+to a queue with more memory.
 
 Two facts govern their use:
 
@@ -251,6 +265,12 @@ never delivered. It is an ordinary client-API `.tryN` submission whose
 workload is the remainder; the residual computation is entirely
 PCS-side. Design and derivation:
 [JEDI_INTEGRATION.md § Residual rerun](JEDI_INTEGRATION.md).
+
+**A prefixed task's files map onto its rows.** A background-mixed task
+writes under its prefix, `RECO/<version>/<config>/<prefix>/[tryN/]<input dir>`;
+the row key leaves the task's prefix out and then the try segment
+(`pcs.commands.output_prefix`, `reco_row_key`), so its residual is
+established like any other task's.
 
 **Delivered means registered and arrived.** A file counts only with an
 AVAILABLE replica on at least one RSE, so a catalog entry whose data
@@ -316,8 +336,6 @@ established, so every surface can state it.
   first, or rerun the entire task);
 - an input resolving differently than at first submission;
 - zero residual, every row registered and arrived;
-- a background-mixed task, where `TAG_PREFIX` already shapes the output
-  path (rerun the entire task instead);
 - no recorded PanDA submission on the task itself;
 - an attempt whose manifest none of the three sources can establish:
   no record, sandbox gone from the cache, and a reconstruction that
@@ -404,8 +422,10 @@ returns the result over SSE (EPICPROD_OPS_AGENT.md).
   still applies; it takes the reactivation path by itself.
 - Jobs are failing on one known error and eating attempts → a retry
   rule, not an operation.
-- Jobs are failing on memory → nothing: the `increase_memory` rules
-  retry them at the next memory step and raise the task when most of
-  it needs more.
+- Jobs are failing on memory → nothing, while the pilots' slots hold
+  the raised size: the `increase_memory` rules retry them at the next
+  memory step and raise the task when most of it needs more. Where the
+  slots are smaller, the raised jobs are evicted again: raise the
+  pilots' memory request with the queue's `maxrss`, or move the work.
 - A ghost is holding an output name → **Rerun Residual**; it covers
   the row and writes in a new namespace.

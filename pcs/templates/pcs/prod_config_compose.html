@@ -419,7 +419,7 @@
     if (btnDelete) btnDelete.addEventListener('click', async () => {
         const c = allConfigs.find(x => x.id === selectedId);
         if (!c) return;
-        if (!confirm(`Delete prod config "${c.name}"? This cannot be undone.`)) return;
+        if (!(await swfDialog.confirm(`Delete prod config "${c.name}"? This cannot be undone.`, {ok: 'Delete', danger: true}))) return;
         const resp = await fetch(`/swf-monitor/pcs/api/prod-configs/${c.id}/`,
             {method: 'DELETE', headers: apiHeaders});
         if (resp.ok || resp.status === 204) {
@@ -427,7 +427,7 @@
         } else {
             let msg = `Delete failed (HTTP ${resp.status})`;
             try { const d = await resp.json(); msg = d.detail || msg; } catch(e) {}
-            alert(msg);
+            await swfDialog.alert(msg);
         }
     });
     btnCancel.addEventListener('click', enterViewMode);
@@ -450,7 +450,7 @@
             else payload[el.name] = el.value;
         });
         if (payload.data && (typeof payload.data !== 'object' || Array.isArray(payload.data))) {
-            alert('Additional Parameters must be valid JSON object syntax.');
+            await swfDialog.alert('Additional Parameters must be valid JSON object syntax.');
             return;
         }
         const data = payload.data || {};
@@ -475,7 +475,7 @@
             for (const [field, msgs] of Object.entries(errors)) {
                 msg += `${field}: ${Array.isArray(msgs) ? msgs.join(', ') : msgs}\n`;
             }
-            alert(msg || 'Save failed');
+            await swfDialog.alert(msg || 'Save failed');
         }
     });
 
