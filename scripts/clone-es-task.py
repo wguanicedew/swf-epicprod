@@ -286,7 +286,9 @@ def mark_test(task, *, by, reason):
     campaign plan, the completion record and the status grids do not count
     it. Written with queryset updates (no save() renames or rebinds); the
     caller's identity_change attributes them. Returns the campaign left."""
-    rows = list(Dataset.objects.select_for_update().select_related('campaign')
+    # campaign is nullable (a LEFT JOIN): PostgreSQL refuses FOR UPDATE on the
+    # nullable side, so lock only the Dataset rows.
+    rows = list(Dataset.objects.select_for_update(of=('self',)).select_related('campaign')
                 .filter(composed_name=task.dataset.composed_name).order_by('pk'))
     campaign = ', '.join(sorted({r.campaign.name for r in rows if r.campaign_id}))
     now = datetime.datetime.now(datetime.timezone.utc).isoformat()
