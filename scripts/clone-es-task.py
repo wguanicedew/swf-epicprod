@@ -22,7 +22,9 @@ ES samples such as ``….3to50deg.gOP000063``):
 --events, --events-per-job, --set KEY=JSON and --unset KEY adjust the shape.
 
 Default is a read-only plan. --apply composes the task, placed on --site,
-and registers its generation plan. --submit (with --apply) then makes the
+marks it a test (as scripts/mark-test-sample.py does: a
+``production_sample['test']`` record, and the edition and its task out of the
+campaign; --not-test keeps it in) and registers its generation plan. --submit (with --apply) then makes the
 same submit request as the PCS Submit button (services.prodtask_submit_request),
 which refuses Event Service work on a queue outside the whole-node sites
 (swf_epicprod/front.py event_service_misplaced): BNL_OSG_PanDA_1's pilot
@@ -144,6 +146,7 @@ from pcs.commands import (build_evgen_task_params, internal_evgen_sample,  # noq
                           is_particle_gun, prodtask_events_per_job)
 from pcs.models import Dataset, ProdTask  # noqa: E402
 from pcs.name_tokens import trial_subject_name  # noqa: E402
+from pcs.permanence import identity_change  # noqa: E402
 from pcs.production_samples import compose  # noqa: E402
 from swf_epicprod.front import event_service_misplaced  # noqa: E402
 from swf_epicprod.google_production import MARKER as GOOGLE_MARKER  # noqa: E402
@@ -274,6 +277,27 @@ def allocate(config, events, prefix, wanted=''):
         if wanted:
             raise SystemExit(f'{wanted}: name taken or its seeds overlap existing production')
     raise SystemExit(f'no seed-disjoint {prefix} sample name remains')
+
+
+def mark_test(task, *, by, reason):
+    """Record the new clone as a test, as scripts/mark-test-sample.py does:
+    ``metadata['production_sample']['test']`` on its edition's rows, and the
+    rows and their tasks out of the campaign compose put them in, so the
+    campaign plan, the completion record and the status grids do not count
+    it. Written with queryset updates (no save() renames or rebinds); the
+    caller's identity_change attributes them. Returns the campaign left."""
+    rows = list(Dataset.objects.select_for_update().select_related('campaign')
+                .filter(composed_name=task.dataset.composed_name).order_by('pk'))
+    campaign = ', '.join(sorted({r.campaign.name for r in rows if r.campaign_id}))
+    now = datetime.datetime.now(datetime.timezone.utc).isoformat()
+    for row in rows:
+        metadata = dict(row.metadata or {})
+        sample = dict(metadata.get('production_sample') or {})
+        sample['test'] = {'by': by, 'at': now, 'reason': reason, 'campaign': campaign}
+        metadata['production_sample'] = sample
+        Dataset.objects.filter(pk=row.pk).update(metadata=metadata, campaign=None)
+    ProdTask.objects.filter(dataset__in=rows).update(campaign=None)
+    return campaign
 
 
 def identify(es, config, path, sample, stem):
@@ -719,6 +743,9 @@ def main():
     ap.add_argument('--proxy', default='', help='x509 proxy for the plan upload '
                     '(default: the GKE settings proxy, as evgen-es-submit.py uses)')
     ap.add_argument('--apply', action='store_true', help='create the task; default plans only')
+    ap.add_argument('--not-test', action='store_true',
+                    help='with --apply: leave the new clone in its campaign instead of marking '
+                         'it a test (as scripts/mark-test-sample.py does)')
     ap.add_argument('--submit', action='store_true',
                     help="with --apply: make PCS's submit request for the new task")
     ap.add_argument('--submit-direct', action='store_true',
@@ -819,7 +846,9 @@ def main():
             'prod_config': getattr(prod_config, 'name', None), 'sample': sample,
             'site': args.site, 'whole_node_site': whole_node(args.site),
             'event_service': es, 'cloned_overrides': extra,
-            'submission_verdict': verdict or 'accepted'}
+            'submission_verdict': verdict or 'accepted',
+            'test': 'not marked (--not-test)' if args.not_test else
+                    'marked on --apply: out of its campaign'}
     if not args.apply:
         print(json.dumps(plan, indent=2, default=str))
         print('plan only: --apply creates the task and registers its generation plan',
@@ -849,6 +878,11 @@ def main():
             task.prod_config = prod_config
             fields.append('prod_config')
         task.save(update_fields=fields)
+        if not args.not_test:
+            with identity_change(args.by, args.reason):
+                plan['test'] = {'campaign_left': mark_test(task, by=args.by,
+                                                           reason=args.reason) or None}
+    task.refresh_from_db()
     plan['generation_plan'] = register(task, args)
     spec = build_evgen_task_params(task)
     verdict = event_service_misplaced(args.site, task)
