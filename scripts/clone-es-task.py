@@ -762,7 +762,10 @@ def main():
     if args.rerun and not args.submit_direct:
         ap.error('--rerun is for --submit-direct')
     if args.register_plan:
-        if args.apply or args.submit or args.restore or args.fail_pending is not None:
+        if args.apply:
+            ap.error('--apply registers the new clone\'s generation plan itself: drop '
+                     '--register-plan (it is for an existing clone or feeder sample)')
+        if args.submit or args.restore or args.fail_pending is not None:
             ap.error('--register-plan acts on an existing clone; add --submit-direct to submit after')
         if args.submit_direct:
             clone_of(args.source)  # a feeder sample is submitted by its feeder
