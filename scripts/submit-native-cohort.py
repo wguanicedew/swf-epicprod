@@ -36,6 +36,20 @@ PILOT_ARGS = ('-q {queue} -i PR -j unified -t -w generic --pilot-user epic '
               '--getjobrequests 30 --getjobfailures 30 --noworkerpilotstatusupdate')
 DROPPED = ('(HAS_CVMFS_atlas_cern_ch == True) && ', '(OSGVO_OS_STRING == "RHEL 9") && ')
 LOG_URL = 'https://osgsub01.sdcc.bnl.gov/condor_logs/{logdir}/pilot.$(Cluster).$(Process).out'
+LOG_ROOT = Path('/var/data/atlpan/condor_logs')  # served at https://osgsub01.sdcc.bnl.gov/condor_logs
+
+
+def log_directory(logdir):
+    """--logdir as given when absolute, otherwise under LOG_ROOT."""
+    return Path(logdir) if os.path.isabs(logdir) else LOG_ROOT / logdir
+
+
+def log_url(logdir):
+    """The pilot's GTAG log URL, or None when the directory is outside LOG_ROOT (not served)."""
+    try:
+        return LOG_URL.format(logdir=log_directory(logdir).relative_to(LOG_ROOT).as_posix())
+    except ValueError:
+        return None
 # The outer container's /var/lib/apptainer, so the OSG Apptainer can nest another
 # image from inside this one (proven on osgsub01, 23 October 2026).
 SESSION_BIND = '/cvmfs/oasis.opensciencegrid.org/mis/apptainer/1.4.5/x86_64/var/lib/apptainer:/var/lib/apptainer:ro'
@@ -113,7 +127,14 @@ def describe(template, args):
     environment = [f'EPICPROD_NATIVE_IMAGE={args.image}', 'EPICPROD_NATIVE_ARCHIVE=' + args.archive,
                    f'EPICPROD_NATIVE_PREFLIGHT_IMAGE={"" if args.direct else args.preflight_image}',
                    f'EPICPROD_NATIVE_NESTING={"off" if args.direct else "on"}',
-                   f'PANDA_JSID={args.tag}', 'GTAG=' + LOG_URL.format(logdir=args.logdir)]
+                   f'PANDA_JSID={args.tag}']
+    gtag = log_url(args.logdir)
+    if gtag:
+        environment.append('GTAG=' + gtag)
+    else:
+        print(f'# warning: {log_directory(args.logdir)} is outside {LOG_ROOT}: not served over https, no GTAG',
+              file=sys.stderr)
+    logs = log_directory(args.logdir)
     if not args.direct:
         # the nested launch's session directory; glideins did not honor it, kept as a harmless extra
         environment += ['APPTAINER_BINDPATH=' + SESSION_BIND, 'SINGULARITY_BINDPATH=' + SESSION_BIND]
@@ -141,9 +162,9 @@ transfer_output_files = ""
 transfer_input_files = {inputs}
 x509userproxy = {args.proxy}
 initialdir = {args.dir}
-output = /var/data/atlpan/condor_logs/{args.logdir}/pilot.$(Cluster).$(Process).out
-error = /var/data/atlpan/condor_logs/{args.logdir}/pilot.$(Cluster).$(Process).err
-log = /var/data/atlpan/condor_logs/{args.logdir}/pilot.$(Cluster).$(Process).log
+output = {logs}/pilot.$(Cluster).$(Process).out
+error = {logs}/pilot.$(Cluster).$(Process).err
+log = {logs}/pilot.$(Cluster).$(Process).log
 environment = "{' '.join(environment)}"
 arguments = {pilot_args}
 +JobDurationCategory = {category}
@@ -176,7 +197,7 @@ def main():
     parser.add_argument('--tag', default='epic-native-' + datetime.date.today().strftime('%Y%m%d'))
     parser.add_argument('--queue', default='BNL_OSG_PanDA_1')
     parser.add_argument('--dir', default='/var/data/atlpan/native-20261023')
-    parser.add_argument('--logdir', default='native-20261023', help='under /var/data/atlpan/condor_logs')
+    parser.add_argument('--logdir', default='native-20261023', help='under /var/data/atlpan/condor_logs, or an absolute directory')
     parser.add_argument('--archive', default='pilot3-native.tar.gz')
     parser.add_argument('--proxy', default='/var/data/atlpan/proxy/x509up_u1000')
     parser.add_argument('--priority', type=int, default=2, help='above the production pilots\' 1')
@@ -224,7 +245,7 @@ def main():
         subprocess.check_call(['tar', 'czf', str(Path(args.dir) / 'certificates.tar.gz'),
                                '-C', '/etc/grid-security', 'certificates'])
         shutil.copyfile('/cvmfs/eic.opensciencegrid.org/rucio-clients/rucio.cfg', str(Path(args.dir) / 'rucio.cfg'))
-        logdir = Path('/var/data/atlpan/condor_logs', args.logdir)
+        logdir = log_directory(args.logdir)
         logdir.mkdir(exist_ok=True)
         if os.geteuid() == 0:  # the schedd writes the returned logs as atlpan
             shutil.chown(logdir, 'atlpan', 'atlpan')
